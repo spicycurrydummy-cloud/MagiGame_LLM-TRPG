@@ -286,7 +286,7 @@ export function AudioControls() {
       {open && (
         <div className="audio-pop">
           <label>
-            <input type="checkbox" checked={s.bgm} onChange={(e) => setAudioSettings({ bgm: e.target.checked })} /> 楽の音（BGM）
+            <input type="checkbox" checked={s.bgm} onChange={(e) => setAudioSettings({ bgm: e.target.checked })} /> 音楽（BGM）
           </label>
           <label>
             <input type="checkbox" checked={s.sfx} onChange={(e) => setAudioSettings({ sfx: e.target.checked })} /> 効果音

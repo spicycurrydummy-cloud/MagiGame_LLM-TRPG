@@ -1,7 +1,7 @@
 // シートへの操作（レベルアップの選択・装備・買い物）。踊る大鍋亭（REST）と冒険中（WebSocket）の両方で使う。
 // どれも、できなければ理由の文を返し、シートは変えない。
 import {
-  ABILITIES, BAG_SLOTS, FEATS, ITEMS, SPELLS, STASH_SLOTS, addItem, availableFeats, availableSpells, canEquip, sellPrice,
+  ABILITIES, BAG_SLOTS, FEATS, ITEMS, SPELLS, STASH_SLOTS, addItem, bagLimitText, bagRoom, availableFeats, availableSpells, canEquip, sellPrice,
   type EquipOp, type LevelUpChoice, type Sheet, type ShopOp, type StashOp,
 } from '@trpg-kagaribi/shared';
 
@@ -100,6 +100,7 @@ export function applyShop(sheet: Sheet, op: ShopOp): string | null {
     const def = ITEMS[op.itemId];
     if (!def || def.price <= 0) return 'その品は店にありません';
     if (sheet.gold < def.price * qty) return '金貨が足りません';
+    if (bagRoom(sheet.items, def.id) < qty) return bagLimitText(def.id);
     if (!addItem(sheet.items, def.id, qty)) return '持ち物がいっぱいです';
     sheet.gold -= def.price * qty;
     return null;
@@ -115,7 +116,7 @@ export function applyShop(sheet: Sheet, op: ShopOp): string | null {
   return null;
 }
 
-/** 預かり棚との出し入れ。束ごと動かし、同じ品の束があればまとめる */
+/** 預かり棚との出し入れ。束ごと、または数を決めて動かす。同じ品の束があればまとめる */
 export function applyStash(sheet: Sheet, op: StashOp): string | null {
   if (op?.op !== 'put' && op?.op !== 'take') return '入力が正しくありません';
   const stash = (sheet.stash ??= []);
@@ -125,7 +126,11 @@ export function applyStash(sheet: Sheet, op: StashOp): string | null {
   const stack = from[op.index];
   if (!stack) return 'その品はありません';
   const next = to.map((s) => ({ ...s }));
-  let left = stack.qty;
+  // 動かす数。書かなければ束ごと
+  const count = op.qty === undefined ? stack.qty : Math.floor(Number(op.qty));
+  if (!Number.isFinite(count) || count < 1 || count > stack.qty) return '数が正しくありません';
+  if (op.op === 'take' && !stack.name && bagRoom(to, stack.itemId) < count) return bagLimitText(stack.itemId);
+  let left = count;
   const stackMax = ITEMS[stack.itemId]?.stack ?? 1;
   if (!stack.name) {
     for (const s of next) {
@@ -142,6 +147,7 @@ export function applyStash(sheet: Sheet, op: StashOp): string | null {
     next.push({ ...stack, qty: left });
   }
   to.splice(0, to.length, ...next);
-  from.splice(op.index, 1);
+  if (count === stack.qty) from.splice(op.index, 1);
+  else stack.qty -= count;
   return null;
 }

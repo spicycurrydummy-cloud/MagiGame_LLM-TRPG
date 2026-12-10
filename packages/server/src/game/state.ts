@@ -24,6 +24,8 @@ export interface Scene {
 
 export interface Npc {
   name: string;
+  /** 名を知らない者から見た呼び名（見た目や肩書き。正体は書かない）。一行が名を知るまでは、画面にはこちらを出す */
+  alias?: string;
   role: string;
   want: string;
   knows: string;
@@ -142,9 +144,13 @@ export interface Group {
   camp: boolean;
   /** この場面で GM が渡せる金貨の残り */
   goldLeft: number;
+  /** この場面で GM がもう渡した、効果のある品（薬・道具・食材）の数。場面ごとに上限がある */
+  gifts?: number;
   combat: Combat | null;
   turn: TurnState;
   mergeRequests: Array<{ groupId: string; byName: string }>;
+  /** GM が裁いている・語っているあいだに出した「次の手」。手番が空いたら宣言になる（場面が変わったら流れる） */
+  queued?: Record<string, { text: string; intent?: string; sceneId: string }>;
   /** おともが最後に口をはさんでからの、GM の語りの回数（しゃべりすぎないための間） */
   quiet?: number;
 }

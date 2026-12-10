@@ -161,6 +161,12 @@ export function Lobby({ room, send, invite = false }: { room: RoomView; send: (m
               </label>
               <span className="muted small">最大 {HARD_MAX_PLAYERS} 席。大所帯なら、道中で組を分けるとよい。</span>
             </div>
+            <div className="row">
+              <label className="toggle">
+                <input type="checkbox" checked={lobby.listed} disabled={!isHost} onChange={(e) => send({ t: 'set_options', listed: e.target.checked })} /> 宿の一覧に載せる
+              </label>
+              <span className="muted small">{lobby.listed ? '宿にいる人は、一覧からこの卓につける。' : '合言葉か卓の URL を知っている人だけが、この卓につける。'}</span>
+            </div>
           </>
         )}
 

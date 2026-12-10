@@ -2,8 +2,8 @@
 import crypto from 'node:crypto';
 import {
   ABILITIES, CLASSES, COMBAT_TURN_MS, COMPANION_KINDS, CONDITIONS, DECLARE_WAIT_MS, INTENTS, ITEMS, LENGTHS, MEALS, MONSTERS, ROLL_WAIT_MS, SKILLS, SKILL_IDS,
-  SPELLS, STORY_ITEM, TEXT_MAX, addItem, combineEdge, countItem, dangerOf, derive, findRecipe, gainXp, hasSpecial, itemName, removeItem, rollDice,
-  tierOf, newSheet,
+  SPELLS, STORY_ITEM, TEXT_MAX, addItem, bagRoom, combineEdge, countItem, dangerOf, derive, findRecipe, gainXp, hasSpecial, itemName, removeItem, rollDice,
+  tidyItems, tierOf, newSheet,
   type Ability, type ClientMessage, type CombatView, type CombatantView, type CompanionKind, type ConditionId, type Danger, type GroupView,
   type HpState, type LogEntry, type LogKind, type PcView, type PlayView, type RewardView, type Rng, type RollInfo, type Sheet, type SkillId,
   type TurnPhase,
@@ -11,7 +11,7 @@ import {
 import type { Db } from '../db.ts';
 import type { CheckOutcome, Declaration, Gm, GmContext, NarrateOut, RawOp } from '../gm/gm.ts';
 import {
-  addCond, beginFree, castSpell, currentId, defaultZone, enemyMoraleBreak, finishCombat, healPc, pcAction, pcCheck, pcId, removeCond, resolveFree,
+  addCond, beginFree, lastingCond, castSpell, currentId, defaultZone, enemyMoraleBreak, homeZone, finishCombat, healPc, pcAction, pcCheck, pcId, removeCond, resolveFree,
   rollInfo, skillMod, startCombat, step, timeoutAction, trapDamage, useItem, type Env, type FreeRuling,
 } from './combat.ts';
 import { applyEquip, applyLevelUp } from './sheetops.ts';
@@ -43,6 +43,18 @@ function newPc(sheet: Sheet, groupId: string, companion: CompanionKind | null = 
     zone: defaultZone(sheet.cls), edge: null, buff, used: [], serious: false, dead: false,
   };
 }
+
+/** 1 つの場面で GM が渡せる、効果のある品の数 */
+const SCENE_GIFTS = 5;
+/** 品の名前のほかに、語りでその品を指しているとみなす言葉 */
+const ITEM_WORDS: Record<string, string[]> = {
+  potion: ['霊薬', 'ポーション', '薬瓶'], great_potion: ['霊薬', 'ポーション'], mana_potion: ['水薬'], antidote: ['解毒', '毒消し'], smelling_salts: ['気つけ', '気付け'],
+  fire_flask: ['火炎瓶', '油瓶'], flash_powder: ['閃光'], holy_water: ['聖水'], thieves_tools: ['七つ道具', '鍵開け', '解錠'], rope: ['縄', 'ロープ', '綱'], torch: ['松明', 'たいまつ'],
+  crowbar: ['鉄梃', 'バール', 'かなてこ'], climbing_kit: ['登攀', '鉤縄'], healers_kit: ['薬師の鞄', '包帯', '手当ての道具'], cook_set: ['鍋'],
+  ration: ['干し肉', '堅パン', '保存食', '糧食'], cheese: ['チーズ'], honey_cake: ['焼き菓子', '蜂蜜'], meat: ['肉'], mushroom: ['茸', 'きのこ', 'キノコ'], fish: ['魚'],
+  herb: ['香草', '薬草', 'ハーブ'], root: ['根菜', '蕪', '人参', '芋'], egg: ['卵'], pepper: ['唐辛子'],
+};
+const itemWords = (id: string, name: string): string[] => [name, ...(ITEM_WORDS[id] ?? [])];
 
 function newGroup(id: string, name: string, sceneId: string, goldLeft: number): Group {
   return { id, name, sceneId, summary: '', summarizedTo: 0, shortRestUsed: false, canCook: false, camp: false, goldLeft, combat: null, turn: newTurn(), mergeRequests: [] };
@@ -83,7 +95,7 @@ export function createSave(scenario: Scenario, danger: Danger, sheets: Sheet[], 
     const sheet = companionSheet(kind, avg);
     sheet.saveId = id;
     pcs[sheet.id] = newPc(sheet, 'g1', kind);
-    pcs[sheet.id]!.zone = kind === 'shield' ? 'front' : 'back';
+    pcs[sheet.id]!.zone = homeZone(pcs[sheet.id]!);
   }
   return {
     id, title: scenario.card.title, scenario: copy(scenario), danger, status: 'active', chapter: first.chapter,
@@ -195,8 +207,85 @@ export class Session {
     this.deps.db.putSave(this.save);
   }
 
+  // ===== 名前の出しかた =====
+  // シナリオの人物の名前は、一行が物語の中で知るまで画面に出さない（呼び名に置きかえる）。
+  // 中の記録は名前のまま持つので、名を知ったあとは、前の手がかりも名前で読める。
+
+  /** 人物の名前 → その名前が語りや会話に出た組（'all' をふくむ） */
+  private readonly revealed = new Map<string, Set<string>>();
+  private revealScanned = 0;
+
+  private scanReveals(): void {
+    const npcs = this.save.scenario.npcs;
+    for (; this.revealScanned < this.logs.length; this.revealScanned++) {
+      const e = this.logs[this.revealScanned]!;
+      if (e.kind !== 'gm' && e.kind !== 'say' && e.kind !== 'declare') continue;
+      for (const n of npcs) {
+        if (!e.text.includes(n.name)) continue;
+        let set = this.revealed.get(n.name);
+        if (!set) this.revealed.set(n.name, (set = new Set()));
+        set.add(e.groupId);
+      }
+    }
+  }
+
+  /** この見る人たち（読めるログの組・冒険者）が、まだ名を知らない人物 */
+  private unnamed(channels: Set<string>, charIds: Set<string>): Array<{ name: string; alias: string }> {
+    // 冒険が終われば真相も明かされるので、隠さない
+    if (this.save.ended) return [];
+    this.scanReveals();
+    const card = this.save.scenario.card;
+    const open = `${card.title}\n${card.blurb}\n${card.stage}`;
+    const noted = this.save.npcs.filter((n) => n.known.some((k) => charIds.has(k))).map((n) => n.name);
+    return this.save.scenario.npcs
+      .filter((n) => {
+        if (n.name.length < 2 || open.includes(n.name) || noted.some((x) => x.includes(n.name))) return false;
+        const seen = this.revealed.get(n.name);
+        return !seen || ![...seen].some((gid) => gid === 'all' || channels.has(gid));
+      })
+      .map((n) => ({ name: n.name, alias: n.alias?.trim() || '名も知らぬ者' }));
+  }
+
+  /** まだ知らない名前を、呼び名に置きかえる関数 */
+  private masker(unnamed: Array<{ name: string; alias: string }>): (text: string) => string {
+    if (unnamed.length === 0) return (text) => text;
+    // 長い名前から先に置きかえる（短い名前が、長い名前の一部のことがある）
+    const list = [...unnamed].sort((a, b) => b.name.length - a.name.length);
+    return (text) => list.reduce((t, n) => (t.includes(n.name) ? t.split(n.name).join(n.alias) : t), text);
+  }
+
+  /** 預かっていた「次の手」を、手番が空いた組の宣言にする */
+  private drainQueued(): void {
+    for (const g of this.save.groups) {
+      const q = g.queued;
+      if (!q || Object.keys(q).length === 0) continue;
+      // 戦いが始まった・冒険が終わったら、前の状況で書いた手は流す
+      if (this.save.ended || g.combat) {
+        g.queued = {};
+        continue;
+      }
+      if (g.turn.phase !== 'free') continue;
+      g.queued = {};
+      const can = new Set(this.declarers(g).map((p) => p.sheet.id));
+      let moved = false;
+      for (const [id, d] of Object.entries(q)) {
+        // 場面が変わっていたら流す（前の場所での手なので）
+        if (d.sceneId !== g.sceneId || !can.has(id) || g.turn.declarations[id]) continue;
+        g.turn.declarations[id] = { text: d.text, passed: false, intent: d.intent };
+        moved = true;
+      }
+      if (moved) {
+        g.turn.gmError = null;
+        this.afterDeclare(g);
+      }
+    }
+  }
+
   private changed(): void {
     if (this.stopped) return;
+    // ばらけた束をまとめる（使う・渡すで、同じ品が 2 欄に分かれることがある）
+    for (const p of Object.values(this.save.pcs)) tidyItems(p.sheet.items);
+    this.drainQueued();
     this.persist();
     this.deps.onChange();
   }
@@ -305,12 +394,17 @@ export class Session {
         break;
       }
       case 'declare': {
-        err = canAct() ?? (g.combat ? '戦闘中は、行動のボタンか自由行動を使ってください' : g.turn.phase !== 'free' ? 'GM が裁いているところです。少し待ってください' : null);
+        err = canAct() ?? (g.combat ? '戦闘中は、行動のボタンか自由行動を使ってください' : null);
         if (err) return err;
         const intent = msg.intent && msg.intent !== 'free' && INTENTS[msg.intent] ? msg.intent : undefined;
         // 指針だけえらんで文を書かなかったら、その指針の決まり文句で宣言する
         const text = clean(msg.text) || (intent ? INTENTS[intent]!.fallback : '');
         if (!text) return '宣言を書いてください';
+        if (g.turn.phase !== 'free') {
+          // GM が裁いている・語っているあいだは「次の手」として預かる。手番が空いたら宣言になる
+          (g.queued ??= {})[charId] = { text, intent, sceneId: g.sceneId };
+          break;
+        }
         g.turn.declarations[charId] = { text, passed: false, intent };
         g.turn.gmError = null;
         this.afterDeclare(g);
@@ -324,6 +418,10 @@ export class Session {
         break;
       case 'undeclare':
         // 宣言・見送りを取り消す。GM が裁きはじめたあとは戻せない
+        if (g.queued?.[charId]) {
+          delete g.queued[charId];
+          break;
+        }
         if (g.combat || g.turn.phase !== 'free') return 'もう取り消せません';
         if (!g.turn.declarations[charId]) return null;
         delete g.turn.declarations[charId];
@@ -489,6 +587,7 @@ export class Session {
       clues: save.clues.filter((c) => c.known.some((k) => ids.has(k))).map((c) => c.text),
       npcNotes: save.npcs.filter((n) => n.known.some((k) => ids.has(k))).map((n) => ({ name: n.name, note: n.note })),
       recent,
+      unnamed: this.unnamed(new Set(members.flatMap((p) => p.channels)), ids),
       othersElsewhere: save.groups.length > 1,
       canCamp: g.camp,
     };
@@ -691,15 +790,19 @@ export class Session {
     let move = to > here ? to : null;
     let ending: 'success' | 'failure' | null = null;
     const talksOfGold = /金貨|銀貨|報酬|財布|宝|謝礼|礼金|手間賃|褒美/.test(out.narration);
+    // 語りが「払う・渡す」だけで「受けとる・見つける」がなければ、金貨を得る申し出は取りちがえなので通さない
+    const paysOnly = /払|渡し|渡す|差し出|握らせ|賄賂|袖の下|投げ/.test(out.narration) && !/受け取|受けと|もら|貰|見つけ|拾|手に入|報酬|謝礼|礼金|褒美|手間賃|返/.test(out.narration);
     for (const op of ops) {
       if (op.op === 'combat') combat ??= op;
-      else if (op.op === 'gold' && !talksOfGold) continue;
+      else if (op.op === 'gold' && (!talksOfGold || (paysOnly && op.amount >= 0))) continue;
+      // 金貨を「得る」申し出に負の数が来たら、払ったものとして扱う
+      else if (op.op === 'gold' && op.amount < 0) this.applyOp(g, { ...op, op: 'pay', amount: -op.amount }, pcAt(op.pc));
       else if (op.op === 'ending_success') {
         if (last) ending = 'success';
         else move ??= here + 1;
       } else if (op.op === 'ending_failure') {
         if (last) ending = 'failure';
-      } else this.applyOp(g, op, pcAt(op.pc));
+      } else this.applyOp(g, op, pcAt(op.pc), out.narration);
     }
     // 場面の始まりの語りでは、場面を飛ばしたり戦いを始めたりさせない
     if (opening) return;
@@ -715,7 +818,7 @@ export class Session {
     if (move !== null) this.moveScene(g, move);
   }
 
-  private applyOp(g: Group, op: RawOp, pc: PcState | undefined): void {
+  private applyOp(g: Group, op: RawOp, pc: PcState | undefined, narration = ''): void {
     const members = membersOf(this.save, g);
     const real = members.filter((p) => !p.companion && !p.absent);
     const target = pc && pc.groupId === g.id && !pc.absent ? pc : undefined;
@@ -731,6 +834,8 @@ export class Session {
         const id = op.condition as ConditionId;
         if (!target || !CONDITIONS[id] || ['unconscious', 'defending', 'hidden', 'warded', 'asleep', 'charmed'].includes(id)) break;
         if (op.op === 'condition') {
+          // 戦いの外では番が回らず、転倒や拘束が解けないまま残る。残してよいのは毒だけ
+          if (!g.combat && !lastingCond(id)) break;
           addCond(target.conds, id);
           this.log(g.id, 'system', `${target.sheet.name}は${CONDITIONS[id].name}になった。`, { charId: target.sheet.id });
         } else if (removeCond(target.conds, id)) {
@@ -741,9 +846,17 @@ export class Session {
       case 'give_item': {
         const to = target ?? real[0];
         if (!to) break;
-        const def = ITEMS[op.item];
+        let def = ITEMS[op.item];
+        // 語りに出てこない品は渡さない。GM が、カタログにない物（剣・鎧・麦など）を手近な id で代用することがあるので
+        if (def && narration && !itemWords(def.id, def.name).some((w) => narration.includes(w))) {
+          if (!clean(op.text, 20)) break;
+          def = undefined;
+        }
         // 数字の効果がある品は、消耗品・道具・食べ物だけ GM から渡せる（武器や魔法の品は報酬で）
         if (def && ['consumable', 'tool', 'food', 'ingredient'].includes(def.kind)) {
+          // 同じ場面で渡せる数にはかぎりがある（探しつづけて品を増やしつづけられないように）
+          if ((g.gifts ?? 0) >= SCENE_GIFTS) break;
+          g.gifts = (g.gifts ?? 0) + 1;
           const taker = [to, ...real].find((p) => addItem(p.sheet.items, def.id, 1));
           if (taker) this.log(g.id, 'reward', `${taker.sheet.name}は${def.name}を手に入れた。`, { charId: taker.sheet.id });
         } else {
@@ -775,6 +888,15 @@ export class Session {
         g.goldLeft -= each * real.length;
         for (const p of real) p.sheet.gold += each;
         this.log(g.id, 'reward', `一行は金貨を手に入れた（1 人 ${each} 枚）。`);
+        break;
+      }
+      case 'pay': {
+        // 払うのは、指された 1 人だけ。手持ちより多くは払えない
+        if (!target || target.companion) break;
+        const amount = Math.min(target.sheet.gold, Math.max(0, Math.round(op.amount)));
+        if (amount <= 0) break;
+        target.sheet.gold -= amount;
+        this.log(g.id, 'system', `${target.sheet.name}は金貨 ${amount} 枚を払った。`, { charId: target.sheet.id });
         break;
       }
       case 'clue': {
@@ -825,6 +947,7 @@ export class Session {
     g.canCook = false;
     g.camp = false;
     g.goldLeft = sceneGold(membersOf(save, g));
+    g.gifts = 0;
     this.summarize(g);
     this.log(g.id, 'scene', `第 ${idx + 1} 場 ── ${next.title}（${next.place}）`);
     this.runGm(g, 'opening');
@@ -1057,7 +1180,7 @@ export class Session {
       clearTimeout(this.timer(g).turn);
       this.timer(g).turnAt = undefined;
       const { ctx, index } = this.buildCtx(g);
-      const enemies = g.combat.enemies.filter((e) => e.hp > 0 && !e.fled).map((e) => e.name);
+      const enemies = g.combat.enemies.filter((e) => e.hp > 0 && !e.fled).map((e) => this.masker(ctx.unnamed ?? [])(e.name));
       const fallback: FreeRuling = { kind: 'check', key: pc.sheet.abilities.str >= pc.sheet.abilities.dex ? 'str' : 'dex', dc: 12, tierName: '標準', edge: 'none', effect: 'damage_small', cond: null, reason: '' };
       const finish = (ruling: FreeRuling) => {
         this.beat(g, () => resolveFree(this.env, g, pc.sheet.id, text, ruling, action.target));
@@ -1089,7 +1212,10 @@ export class Session {
     const c = g.combat;
     if (!c) return;
     const { ctx } = this.buildCtx(g);
-    const enemies = c.enemies.map((e) => `${e.name}（${e.yielded ? '降参' : e.fled ? '逃亡' : e.hp <= 0 ? '倒れた' : e.hp <= e.maxHp / 2 ? '深手' : '健在'}）`);
+    // 名をまだ知らない相手は、GM にも呼び名で渡す（ラウンドの語りで名前がこぼれないように）
+    const mask = this.masker(ctx.unnamed ?? []);
+    events = events.map(mask);
+    const enemies = c.enemies.map((e) => `${mask(e.name)}（${e.yielded ? '降参' : e.fled ? '逃亡' : e.hp <= 0 ? '倒れた' : e.hp <= e.maxHp / 2 ? '深手' : '健在'}）`);
     this.busy++;
     this.deps.gm.narrateRound(ctx, round, events, enemies).then(
       (out) => {
@@ -1143,9 +1269,26 @@ export class Session {
     ng.shortRestUsed = g.shortRestUsed;
     this.save.groups.push(ng);
     delete g.turn.declarations[pc.sheet.id];
+    if (g.queued) delete g.queued[pc.sheet.id];
+    this.log(g.id, 'system', `${pc.sheet.name}は一行と別れ、別行動を取った。`, { charId: pc.sheet.id });
+    // 残る側の組も、ここから新しい番号で記録する。
+    // 別れた者は前の番号の記録（別れるまでの出来事）を読めるので、同じ番号のまま続けると、別れたあとの出来事まで見えてしまう
+    const oldId = g.id;
+    const keepId = `g${++this.save.groupSeq}`;
+    const timers = this.timers.get(oldId);
+    if (timers) {
+      this.timers.delete(oldId);
+      this.timers.set(keepId, timers);
+    }
+    g.id = keepId;
+    for (const p of Object.values(this.save.pcs)) {
+      if (p.groupId !== oldId || p === pc) continue;
+      p.groupId = keepId;
+      p.channels.push(keepId);
+    }
+    for (const x of this.save.groups) for (const r of x.mergeRequests) if (r.groupId === oldId) r.groupId = keepId;
     pc.groupId = id;
     pc.channels.push(id);
-    this.log(g.id, 'system', `${pc.sheet.name}は一行と別れ、別行動を取った。`, { charId: pc.sheet.id });
     this.log(id, 'system', `${pc.sheet.name}は別行動を始めた（${name}）。ここから先の出来事は、この組の者だけが知る。`, { charId: pc.sheet.id });
     this.afterDeclare(g);
     return null;
@@ -1191,6 +1334,7 @@ export class Session {
     const stack = pc.sheet.items[index];
     if (!stack) return 'その品はありません';
     if (!to || to.groupId !== g.id || to === pc || to.dead || to.companion) return '渡す相手を選んでください';
+    if (!stack.name && bagRoom(to.sheet.items, stack.itemId) < 1) return `${to.sheet.name}は、${itemName(stack)}をこれ以上持てません`;
     if (!addItem(to.sheet.items, stack.itemId, 1, stack.name, stack.note)) return `${to.sheet.name}の持ち物がいっぱいです`;
     stack.qty--;
     if (stack.qty <= 0) pc.sheet.items.splice(index, 1);
@@ -1309,7 +1453,10 @@ export class Session {
     const g = me ? this.groupOf(me) : save.groups[0]!;
     const s = sceneOf(save, g);
     const channels = new Set(me ? me.channels : []);
-    const log = this.logs.filter((e) => e.groupId === 'all' || channels.has(e.groupId)).slice(-250);
+    // まだ名を知らない人物は、呼び名で見せる（語り・セリフ・宣言は、名が出る場そのものなので、そのまま）
+    const mask = this.masker(me ? this.unnamed(channels, new Set(Object.values(save.pcs).filter((p) => p.groupId === me.groupId).map((p) => p.sheet.id))) : this.unnamed(new Set(), new Set()));
+    const log = this.logs.filter((e) => e.groupId === 'all' || channels.has(e.groupId)).slice(-250)
+      .map((e) => (e.kind === 'gm' || e.kind === 'say' || e.kind === 'declare' ? e : { ...e, text: mask(e.text), ...(e.name && !e.charId ? { name: mask(e.name) } : {}) }));
     const t = this.timer(g);
     const phase: TurnPhase = save.ended ? 'ended' : g.combat ? 'combat' : g.turn.phase;
     const hpState = (hp: number, max: number): HpState => (hp <= 0 ? 'down' : hp <= max / 4 ? 'bloodied' : hp <= (max * 3) / 4 ? 'hurt' : 'healthy');
@@ -1350,7 +1497,7 @@ export class Session {
         } else {
           const e = c.enemies.find((x) => x.id === id);
           if (!e) continue;
-          order.push({ id, side: 'enemy', name: e.name, monsterId: e.monsterId, zone: e.zone, hpState: e.fled ? 'gone' : hpState(e.hp, e.maxHp), conds: e.conds });
+          order.push({ id, side: 'enemy', name: mask(e.name), monsterId: e.monsterId, zone: e.zone, hpState: e.fled ? 'gone' : hpState(e.hp, e.maxHp), conds: e.conds });
         }
       }
       const turnId = currentId(c);
@@ -1358,7 +1505,7 @@ export class Session {
         round: c.round, order, turnId,
         mine: turnId === pcId(me.sheet.id) && !c.result ? { main: c.left.main, move: c.left.move, minor: c.left.minor, freePending: c.left.freePending } : null,
         deadlineMs: t.turnAt ? Math.max(0, t.turnAt - Date.now()) : null,
-        fx: c.fx ?? null,
+        fx: c.fx ? { ...c.fx, lines: c.fx.lines.map(mask) } : null,
         result: c.result ?? null,
       };
     }
@@ -1367,7 +1514,7 @@ export class Session {
     return {
       saveId: save.id, title: save.title, scenario: save.scenario.card, danger: save.danger, chapter: save.chapter,
       chapters: Math.max(1, ...save.scenario.scenes.map((x) => x.chapter)),
-      scene: { title: s.title, place: s.place, safe: s.safe || g.camp, index: sceneIndex(save, g) + 1, total: save.scenario.scenes.length, shortRestUsed: g.shortRestUsed, canCook: g.canCook },
+      scene: { title: mask(s.title), place: mask(s.place), safe: s.safe || g.camp, index: sceneIndex(save, g) + 1, total: save.scenario.scenes.length, shortRestUsed: g.shortRestUsed, canCook: g.canCook },
       groups, party,
       me: me ? { charId: me.sheet.id, sheet: me.sheet, hp: me.hp, mp: me.mp, conds: me.conds, death: me.death, buff: me.buff, groupId: me.groupId } : null,
       log,
@@ -1378,10 +1525,11 @@ export class Session {
         rolls: me ? g.turn.rolls.map(({ result: _r, ...r }) => r) : [],
         gmError: me ? g.turn.gmError : null,
         queue: this.deps.gm.pending(),
+        queued: me ? Object.entries(g.queued ?? {}).filter(([id]) => save.pcs[id]).map(([id, d]) => ({ charId: id, name: save.pcs[id]!.sheet.name, text: d.text, intent: d.intent ?? 'free' })) : [],
       },
       combat,
       mergeRequests: me ? g.mergeRequests.map((r) => ({ groupId: r.groupId, groupName: this.group(r.groupId)?.name ?? '', byName: r.byName })) : [],
-      clues: save.clues.filter((c) => known(c.known)).map((c) => c.text),
+      clues: save.clues.filter((c) => known(c.known)).map((c) => mask(c.text)),
       npcs: save.npcs.filter((n) => known(n.known)).map((n) => ({ name: n.name, note: n.note })),
       recipes: save.recipes, bestiary: save.bestiary,
       ended: save.ended,

@@ -5,8 +5,8 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import {
-  ITEMS, LOCAL_NAME_HEADER, LOCAL_TOKEN_HEADER, MAX_CHARACTERS, MEALS, PORTRAITS_PER_CLASS, STORY_ITEM, addItem, mealsOfDay, newSheet, validateDraft,
-  type CharacterDraft, type ClientMessage, type HelloMessage, type EquipOp, type InnInfo, type LevelUpChoice, type LogEntry, type Me, type SaveSummary, type Sheet, type ShopOp, type StashOp,
+  ITEMS, LOCAL_NAME_HEADER, LOCAL_TOKEN_HEADER, MAX_CHARACTERS, MEALS, PORTRAITS_PER_CLASS, STORY_ITEM, addItem, bagLimitText, bagRoom, mealsOfDay, tidyItems, newSheet, validateDraft,
+  type CharacterDraft, type ClientMessage, type HelloMessage, type EquipOp, type InnInfo, type LevelUpChoice, type LogEntry, type Me, type RoomListing, type SaveSummary, type Sheet, type ShopOp, type StashOp,
 } from '@trpg-kagaribi/shared';
 import { config } from './config.ts';
 import { openDb, type Db } from './db.ts';
@@ -139,6 +139,8 @@ export function buildApp(opts: AppOptions = {}) {
   }
   const change = (sheet: Sheet, err: string | null): Sheet => {
     if (err) throw new HttpError(400, err);
+    tidyItems(sheet.items);
+    if (sheet.stash) tidyItems(sheet.stash);
     db.saveCharacter(sheet);
     return sheet;
   };
@@ -236,6 +238,7 @@ export function buildApp(opts: AppOptions = {}) {
     if (dead.heirloomGiven) throw new HttpError(400, 'この冒険者の形見は、もう譲られています');
     const stack = dead.items[Number(body.index)];
     if (!stack || !ITEMS[stack.itemId]) throw new HttpError(400, 'その品は形見にできません');
+    if (!stack.name && bagRoom(sheet.items, stack.itemId) < 1) throw new HttpError(400, bagLimitText(stack.itemId));
     if (!addItem(sheet.items, stack.itemId, 1, stack.name, stack.note)) throw new HttpError(400, '持ち物がいっぱいです');
     stack.qty--;
     if (stack.qty <= 0) dead.items.splice(Number(body.index), 1);
@@ -292,7 +295,15 @@ export function buildApp(opts: AppOptions = {}) {
     newRooms.hit(me.id);
     // 棚（content/scenarios）を読み直す。足したシナリオは、次に立てた卓から並ぶ
     library.reload();
-    return { code: rooms.create().code };
+    const room = rooms.create();
+    // 招待制なら、入れるのは宿主が招いた人だけなので、はじめから宿の一覧に載せる。そうでなければ、卓主が載せると決めたときだけ
+    room.listed = mode === 'invite';
+    return { code: room.code };
+  });
+  // 宿の一覧に載っている卓（卓主が「載せる」とした卓だけ）
+  app.get('/api/rooms', async (req): Promise<{ rooms: RoomListing[] }> => {
+    await need(req);
+    return { rooms: rooms.list().map((r) => r.listing()).filter((x): x is RoomListing => x !== null).slice(0, MAX_ROOMS) };
   });
   app.get('/api/rooms/:code', async (req) => {
     await need(req);

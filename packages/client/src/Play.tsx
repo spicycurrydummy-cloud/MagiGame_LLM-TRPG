@@ -213,6 +213,12 @@ function TurnPanel({ play, send, stamp, onCook }: { play: PlayView; send: (m: Cl
           {turn.phase === 'judging' ? 'GM が宣言を吟味している…' : 'GM が物語を紡いでいる…'}
           {queue}
         </p>
+        {turn.queued.length > 0 && (
+          <div className="decl-list">
+            <span className="muted small">次の手</span>
+            {turn.queued.map((d) => <span key={d.charId} className="decl done" title={d.text}>◆ {d.name}<small>{tag(d.intent)}{d.text}</small></span>)}
+          </div>
+        )}
       </div>
     );
   }
@@ -251,8 +257,8 @@ function TurnPanel({ play, send, stamp, onCook }: { play: PlayView; send: (m: Cl
       </div>
       <div className="row between wrap">
         <span className="muted small">
-          {turn.declarations.length === 0 ? '' : waiting.length === 0 ? '宣言が出そろった。' : `${waiting.map((d) => d.name).join('、')} の宣言を待っている。`}
-          {left !== null && <span className={`timer ${left <= 15 ? 'hot' : ''}`}>締め切りまで {left} 秒</span>}
+          {turn.declarations.length === 0 ? '' : waiting.length === 0 ? '宣言が出そろった。' : `${waiting.map((d) => d.name).join('、')} の宣言を少し待つ（間に合わなければ次の手になる）。`}
+          {left !== null && <span className={`timer ${left <= 8 ? 'hot' : ''}`}>締め切りまで {left} 秒</span>}
         </span>
         {me && (
           <span className="row">
@@ -280,9 +286,28 @@ function InputBar({ play, send }: { play: PlayView; send: (m: ClientMessage) => 
   const chosen = INTENTS[intent] ?? INTENT_LIST[0]!;
   const ref = useRef<HTMLTextAreaElement>(null);
   const turn = play.turn;
-  const canDeclare = turn.phase === 'free';
-  const myDecl = turn.declarations.find((d) => d.charId === play.me?.charId);
+  // GM が裁いている・語っているあいだは「次の手」として預けられる
+  const queueing = !play.combat && (turn.phase === 'judging' || turn.phase === 'rolling' || turn.phase === 'narrating');
+  const canDeclare = turn.phase === 'free' || queueing;
+  const myQueued = turn.queued.find((d) => d.charId === play.me?.charId);
+  const myDecl = queueing ? (myQueued ? { ...myQueued, passed: false } : undefined) : turn.declarations.find((d) => d.charId === play.me?.charId);
   const effective = canDeclare ? mode : 'say';
+
+  // 預けた「次の手」が、戦いの始まりや場面の移りで流れたら、書いた文を入力欄に戻す（書いた文をなくさない）
+  const lastQueued = useRef<{ text: string; intent: string } | null>(null);
+  const cancelled = useRef(false);
+  useEffect(() => {
+    const prev = lastQueued.current;
+    lastQueued.current = myQueued ? { text: myQueued.text, intent: myQueued.intent } : null;
+    if (!prev || myQueued) return;
+    const became = turn.declarations.some((d) => d.charId === play.me?.charId && d.text === prev.text);
+    const judged = turn.phase === 'judging' || turn.phase === 'rolling' || turn.phase === 'narrating';
+    if (!became && !judged && !cancelled.current) {
+      setText((cur) => cur || prev.text);
+      setMode('declare');
+    }
+    cancelled.current = false;
+  }, [myQueued?.text, myQueued?.intent, turn.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 右の欄の「宣言に添える」から文を受け取る
   useEffect(() => {
@@ -312,7 +337,13 @@ function InputBar({ play, send }: { play: PlayView; send: (m: ClientMessage) => 
           <button className={effective === 'say' ? 'on' : ''} onClick={() => setMode('say')}><Term k="act:say">セリフ・相談</Term></button>
           <button className={effective === 'declare' ? 'on' : ''} disabled={!canDeclare} onClick={() => setMode('declare')}><Term k="act:declare">行動の宣言</Term></button>
         </div>
-        {canDeclare && (
+        {queueing && (
+          <span className="row">
+            <span className="muted small">{myQueued ? '次の手を預けてある。GM の語りが済んだら宣言になる。' : '待たずに次の手を書いておける。'}</span>
+            {myQueued && <button className="mini" onClick={() => { cancelled.current = true; send({ t: 'undeclare' }); }}>次の手を取り消す</button>}
+          </span>
+        )}
+        {canDeclare && !queueing && (
           <span className="row">
             {(myDecl?.text != null || myDecl?.passed) && <button className="mini" onClick={() => send({ t: 'undeclare' })}>{myDecl.passed ? '見送りを取り消す' : '宣言を取り消す'}</button>}
             <button className="mini" disabled={myDecl?.passed} onClick={() => send({ t: 'pass' })}>見送る</button>
@@ -337,7 +368,7 @@ function InputBar({ play, send }: { play: PlayView; send: (m: ClientMessage) => 
           rows={2}
           value={text}
           maxLength={TEXT_MAX}
-          placeholder={effective === 'declare' ? (myDecl?.text ? `いまの宣言: ${tag(myDecl.intent)}${myDecl.text}（書き直せる）` : intent === 'free' ? `${play.me.sheet.name} は何をする？ 思うままに。` : chosen.ask) : '仲間に語りかける…'}
+          placeholder={effective === 'declare' ? (myDecl?.text ? `${queueing ? '預けた次の手' : 'いまの宣言'}: ${tag(myDecl.intent)}${myDecl.text}（書き直せる）` : intent === 'free' ? `${play.me.sheet.name} は何をする？ 思うままに。` : chosen.ask) : '仲間に語りかける…'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -346,7 +377,7 @@ function InputBar({ play, send }: { play: PlayView; send: (m: ClientMessage) => 
             }
           }}
         />
-        <button className="primary" disabled={!text.trim() && !(effective === 'declare' && intent !== 'free')} onClick={submit}>{effective === 'declare' ? '宣言する' : '話す'}</button>
+        <button className="primary" disabled={!text.trim() && !(effective === 'declare' && intent !== 'free')} onClick={submit}>{effective === 'declare' ? (queueing ? '次の手に預ける' : '宣言する') : '話す'}</button>
       </div>
     </div>
   );
@@ -439,7 +470,7 @@ function MePanel({ play, send }: { play: PlayView; send: (m: ClientMessage) => v
 }
 
 /** 冒険が終わったあと、入力欄のかわりに出す。結末の窓は、ここから開く（物語のログを先に読めるように） */
-function EndedBar({ play, onOpen, onExit }: { play: PlayView; onOpen: () => void; onExit: () => void }) {
+function EndedBar({ play, onOpen, onExit, onLobby }: { play: PlayView; onOpen: () => void; onExit: () => void; onLobby: (() => void) | null }) {
   const ended = play.ended!;
   useEffect(() => {
     sfx(ended.result === 'success' ? 'success' : 'fail');
@@ -450,12 +481,13 @@ function EndedBar({ play, onOpen, onExit }: { play: PlayView; onOpen: () => void
       {ended.writing ? <span className="muted">GM が顛末を綴っている…</span> : <span className="muted">物語を読み終えたら、結末へ。</span>}
       <span className="grow" />
       <button className="primary" onClick={onOpen}>結末と報酬を見る</button>
+      {onLobby && <button disabled={ended.writing} onClick={onLobby}>卓のロビーへ戻る</button>}
       <button className="ghost" onClick={onExit}>踊る大鍋亭へ帰る</button>
     </div>
   );
 }
 
-function Ended({ play, onClose, onExit }: { play: PlayView; onClose: () => void; onExit: () => void }) {
+function Ended({ play, onClose, onExit, onLobby }: { play: PlayView; onClose: () => void; onExit: () => void; onLobby: (() => void) | null }) {
   const ended = play.ended!;
   return (
     <Modal title={ended.result === 'success' ? '冒険の結末 — 凱旋' : '冒険の結末 — 潰走'} onClose={onClose} wide>
@@ -484,8 +516,10 @@ function Ended({ play, onClose, onExit }: { play: PlayView; onClose: () => void;
         </tbody>
       </table>
       <div className="row end">
+        <span className="muted small grow">{onLobby ? 'ロビーへ戻ると、同じ卓・同じ顔ぶれで次の冒険をえらべる。' : '卓主がロビーへ戻すと、同じ顔ぶれで次の冒険をえらべる。'}</span>
         <button className="ghost" onClick={onClose}>物語を読み返す</button>
-        <button className="primary" onClick={onExit}>踊る大鍋亭へ帰る</button>
+        <button className="ghost" onClick={onExit}>踊る大鍋亭へ帰る</button>
+        {onLobby && <button className="primary" disabled={ended.writing} onClick={onLobby}>卓のロビーへ戻る</button>}
       </div>
     </Modal>
   );
@@ -561,7 +595,7 @@ export function Play({ room, send, stamp, onExit, onGlossary }: { room: RoomView
             {visible.length === 0 && <p className="muted center">物語はこれから始まる。</p>}
             {visible.map((e) => <LogLine key={e.id} e={e} />)}
           </div>
-          {play.ended ? <EndedBar play={play} onOpen={() => setShowEnd(true)} onExit={onExit} /> : inCombat ? <Combat play={play} send={send} stamp={stamp} /> : <TurnPanel play={play} send={send} stamp={stamp} onCook={() => setCook(true)} />}
+          {play.ended ? <EndedBar play={play} onOpen={() => setShowEnd(true)} onExit={onExit} onLobby={isHost ? () => send({ t: 'to_lobby' }) : null} /> : inCombat ? <Combat play={play} send={send} stamp={stamp} /> : <TurnPanel play={play} send={send} stamp={stamp} onCook={() => setCook(true)} />}
           {play.turn.gmError && inCombat && (
             <div className="turn-panel error-panel">
               <p>GM が言葉に詰まった: {play.turn.gmError}</p>
@@ -575,7 +609,7 @@ export function Play({ room, send, stamp, onExit, onGlossary }: { room: RoomView
 
       {dice && <DiceOverlay roll={dice} />}
       {cook && <CookModal play={play} send={send} onClose={() => setCook(false)} />}
-      {play.ended && showEnd && <Ended play={play} onClose={() => setShowEnd(false)} onExit={onExit} />}
+      {play.ended && showEnd && <Ended play={play} onClose={() => setShowEnd(false)} onExit={onExit} onLobby={isHost ? () => send({ t: 'to_lobby' }) : null} />}
       {askEnd && (
         <Confirm title="今日はここまで" yes="栞を挟む" onNo={() => setAskEnd(false)} onYes={() => { setAskEnd(false); send({ t: 'end_session' }); }}>
           <p>ここで冒険を中断する。GM がこれまでのあらすじをまとめ、記録は宿に預けられる。続きは、卓を立てて「前回の続き」から。</p>

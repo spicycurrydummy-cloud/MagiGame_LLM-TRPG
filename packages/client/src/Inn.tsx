@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   BAG_SLOTS, CLASSES, ITEMS, LENGTHS, MAX_CHARACTERS, MEALS, ORIGINS, SHOP_ITEMS, STASH_SLOTS, dangerOf, itemName, sellPrice,
-  type InnInfo, type ItemKind, type LogEntry, type Me, type SaveSummary, type Sheet,
+  type InnInfo, type ItemKind, type LogEntry, type Me, type RoomListing, type SaveSummary, type Sheet,
 } from '@trpg-kagaribi/shared';
 import { api } from './api.ts';
 import { setMood, sfx } from './audio.ts';
@@ -51,6 +51,19 @@ export function Inn({ me, onEnterRoom }: { me: Me; onEnterRoom: (code: string) =
   const replace = (s: Sheet | null) => {
     if (s) setChars((prev) => prev.map((c) => (c.id === s.id ? s : c)));
   };
+
+  // 宿の一覧に載っている卓。開いているあいだ、ときどき見なおす
+  const [tables, setTables] = useState<RoomListing[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const pull = () => void api.listRooms().then((r) => alive && setTables(r.rooms), () => {});
+    pull();
+    const timer = setInterval(pull, 8000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
 
   const createRoom = async () => {
     const r = await attempt(api.createRoom, setError);
@@ -104,6 +117,17 @@ export function Inn({ me, onEnterRoom }: { me: Me; onEnterRoom: (code: string) =
           <button onClick={joinRoom} disabled={!code.trim()}>卓に加わる</button>
         </div>
         <p className="muted small">新しい冒険も、前回の続きも、卓を立ててから選ぶ。</p>
+        <h4>立っている卓</h4>
+        {tables.length === 0 && <p className="muted small">いま、宿の一覧に載っている卓はない。</p>}
+        {tables.map((t) => (
+          <div key={t.code} className="bag-row">
+            <span>
+              <b>{t.code}</b>　卓主 {t.hostName}　{t.phase === 'play' ? `冒険中${t.title ? `「${t.title}」` : ''}` : `支度中${t.title ? `「${t.title}」` : ''}`}
+              <span className="muted small">　{t.members} / {t.maxPlayers} 人</span>
+            </span>
+            <button className="mini" disabled={t.members >= t.maxPlayers} onClick={() => onEnterRoom(t.code)}>{t.members >= t.maxPlayers ? '満席' : '卓につく'}</button>
+          </div>
+        ))}
       </section>
 
       <nav className="tabs">
@@ -212,7 +236,7 @@ export function Inn({ me, onEnterRoom }: { me: Me; onEnterRoom: (code: string) =
 
       {tab === 'stash' && (
         <section className="panel">
-          <p className="lead">荷袋に入りきらない品は、帳場の奥の棚で預かる。棚は冒険者ごとに {STASH_SLOTS} 枠。預けた品は冒険には持っていけない。</p>
+          <p className="lead">荷袋に入りきらない品は、帳場の奥の棚で預かる。薬や食材のように重なる品は、荷袋には 1 束までしか入らない。棚は冒険者ごとに {STASH_SLOTS} 枠。預けた品は冒険には持っていけない。</p>
           {heroPicker}
           {active && (
             <div className="shop">
@@ -222,7 +246,8 @@ export function Inn({ me, onEnterRoom }: { me: Me; onEnterRoom: (code: string) =
                 {active.items.map((st, idx) => (
                   <div key={idx} className="bag-row">
                     <ItemLabel stack={st} />
-                    <button className="mini" disabled={active.status !== 'home'} onClick={async () => replace(await attempt(() => api.stash(active.id, { op: 'put', index: idx }), setError))}>預ける</button>
+                    {st.qty > 1 && <button className="mini" disabled={active.status !== 'home'} onClick={async () => replace(await attempt(() => api.stash(active.id, { op: 'put', index: idx, qty: 1 }), setError))}>1 つ預ける</button>}
+                    <button className="mini" disabled={active.status !== 'home'} onClick={async () => replace(await attempt(() => api.stash(active.id, { op: 'put', index: idx }), setError))}>{st.qty > 1 ? `${st.qty} つとも預ける` : '預ける'}</button>
                   </div>
                 ))}
               </div>
@@ -232,7 +257,8 @@ export function Inn({ me, onEnterRoom }: { me: Me; onEnterRoom: (code: string) =
                 {(active.stash ?? []).map((st, idx) => (
                   <div key={idx} className="bag-row">
                     <ItemLabel stack={st} />
-                    <button className="mini" disabled={active.status !== 'home'} onClick={async () => replace(await attempt(() => api.stash(active.id, { op: 'take', index: idx }), setError))}>引きだす</button>
+                    {st.qty > 1 && <button className="mini" disabled={active.status !== 'home'} onClick={async () => replace(await attempt(() => api.stash(active.id, { op: 'take', index: idx, qty: 1 }), setError))}>1 つ引きだす</button>}
+                    <button className="mini" disabled={active.status !== 'home'} onClick={async () => replace(await attempt(() => api.stash(active.id, { op: 'take', index: idx }), setError))}>{st.qty > 1 ? `${st.qty} つとも引きだす` : '引きだす'}</button>
                   </div>
                 ))}
               </div>

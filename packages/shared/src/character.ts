@@ -202,10 +202,48 @@ export function gainXp(sheet: Sheet, xp: number): number {
   return ups;
 }
 
-/** 持ち物に足す。入りきらなければ false（何も変えない） */
+/**
+ * 同じ品のはんぱな束を、1 つにまとめる（「霊薬 ×2」と「霊薬 ×1」→「霊薬 ×3」）。
+ * 使ったり渡したりして束がばらけても、欄をむだに使わないようにする。名前つきの品（物語の品など）はまとめない。変えたら true
+ */
+export function tidyItems(items: ItemStack[]): boolean {
+  let changed = false;
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i]!;
+    const max = ITEMS[a.itemId]?.stack ?? 1;
+    if (a.name || a.note || max <= 1) continue;
+    for (let j = items.length - 1; j > i && a.qty < max; j--) {
+      const b = items[j]!;
+      if (b.itemId !== a.itemId || b.name || b.note) continue;
+      const move = Math.min(max - a.qty, b.qty);
+      a.qty += move;
+      b.qty -= move;
+      changed = true;
+      if (b.qty <= 0) items.splice(j, 1);
+    }
+  }
+  return changed;
+}
+
+/**
+ * 荷袋にあと何個入るか（欄の空きは見ない）。重ねられる品は 1 束まで（霊薬なら 3 つ）。
+ * 重ねられない品と、名前つきの物語の品にはかぎりがない
+ */
+export function bagRoom(items: ItemStack[], itemId: string): number {
+  const max = ITEMS[itemId]?.stack ?? 1;
+  if (max <= 1) return Infinity;
+  const have = items.filter((s) => s.itemId === itemId && !s.name).reduce((n, s) => n + s.qty, 0);
+  return Math.max(0, max - have);
+}
+
+/** 「回復の霊薬は 3 つまでしか持てません」 */
+export const bagLimitText = (itemId: string) => `${ITEMS[itemId]?.name ?? 'その品'}は ${ITEMS[itemId]?.stack ?? 1} つまでしか持てません`;
+
+/** 荷袋に足す。入りきらない・1 束をこえるなら false（何も変えない） */
 export function addItem(items: ItemStack[], itemId: string, qty = 1, name?: string, note?: string): boolean {
   const def = ITEMS[itemId];
   const stackMax = def?.stack ?? 1;
+  if (def && !name && bagRoom(items, itemId) < qty) return false;
   const next = items.map((s) => ({ ...s }));
   let left = qty;
   if (def && !name) {

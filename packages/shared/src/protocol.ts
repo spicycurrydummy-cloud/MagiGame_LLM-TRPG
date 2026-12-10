@@ -58,8 +58,8 @@ export interface InnInfo {
 
 export type LevelUpChoice = { feat: string } | { ability: Ability } | { spell: string };
 export type EquipOp = { op: 'equip'; index: number } | { op: 'unequip'; slot: 'weapon' | 'armor' | 'shield' | 'acc'; itemId?: string };
-/** 預かり棚: put は荷袋から棚へ、take は棚から荷袋へ。index は出す側の並びの番号。束ごと動かす */
-export type StashOp = { op: 'put' | 'take'; index: number };
+/** 預かり棚: put は荷袋から棚へ、take は棚から荷袋へ。index は出す側の並びの番号。qty は動かす数（書かなければ束ごと） */
+export type StashOp = { op: 'put' | 'take'; index: number; qty?: number };
 export type ShopOp = { op: 'buy'; itemId: string; qty: number } | { op: 'sell'; index: number; qty: number };
 
 // ===== ログ =====
@@ -119,6 +119,17 @@ export const MAX_COMPANIONS = 2;
 export const DEFAULT_MAX_PLAYERS = 8;
 export const HARD_MAX_PLAYERS = 16;
 
+/** 宿の一覧に載っている卓 */
+export interface RoomListing {
+  code: string;
+  hostName: string;
+  phase: 'lobby' | 'play';
+  /** えらんである筋書き・遊んでいる冒険の題（まだなら空） */
+  title: string;
+  members: number;
+  maxPlayers: number;
+}
+
 export interface LobbyView {
   mode: 'new' | 'continue';
   scenarios: ScenarioCard[];
@@ -129,6 +140,8 @@ export interface LobbyView {
   genError: string | null;
   danger: Danger;
   maxPlayers: number;
+  /** 宿の「立っている卓」の一覧に載せるか（載せた卓は、合言葉を知らなくても入れる） */
+  listed: boolean;
   companions: CompanionKind[];
   /** 続きから遊べるセーブ（この卓のだれかが参加しているもの） */
   saves: SaveSummary[];
@@ -209,6 +222,8 @@ export interface TurnView {
   gmError: string | null;
   /** GM の前に並んでいる仕事の数 */
   queue: number;
+  /** GM が裁いている・語っているあいだに出された「次の手」。手番が空いたら宣言になる */
+  queued: Array<{ charId: string; name: string; text: string; intent: string }>;
 }
 
 export type Zone = 'front' | 'back';
@@ -335,7 +350,7 @@ export type ClientMessage =
   | { t: 'set_mode'; mode: 'new' | 'continue' }
   | { t: 'set_scenario'; scenarioId: string }
   | { t: 'generate'; length: Length; hint: string }
-  | { t: 'set_options'; danger?: Danger; maxPlayers?: number; companions?: CompanionKind[] }
+  | { t: 'set_options'; danger?: Danger; maxPlayers?: number; companions?: CompanionKind[]; listed?: boolean }
   | { t: 'load_save'; saveId: string | null }
   | { t: 'consent'; ok: boolean }
   | { t: 'start'; allowAbsent?: boolean }
@@ -361,6 +376,8 @@ export type ClientMessage =
   | { t: 'rest'; kind: 'short' | 'long' }
   | { t: 'cook'; a: string; b: string }
   | { t: 'end_session' }
+  /** 冒険が終わったあと、同じ卓・同じ顔ぶれでロビーへ戻る（卓主だけ） */
+  | { t: 'to_lobby' }
   | { t: 'leave' };
 
 export type ServerMessage =
@@ -369,6 +386,7 @@ export type ServerMessage =
   | { t: 'closed'; reason: string };
 
 export const TEXT_MAX = 300;
-export const DECLARE_WAIT_MS = 90_000;
+// 最初の宣言から、ほかの人の宣言を待つ時間。待たずに進み、間に合わなかった宣言は次の手になる
+export const DECLARE_WAIT_MS = 25_000;
 export const ROLL_WAIT_MS = 15_000;
 export const COMBAT_TURN_MS = 75_000;

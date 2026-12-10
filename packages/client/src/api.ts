@@ -1,6 +1,6 @@
 import {
   LOCAL_NAME_HEADER, LOCAL_TOKEN_HEADER,
-  type CharacterDraft, type EquipOp, type HelloMessage, type InnInfo, type LevelUpChoice, type LogEntry, type Me, type SaveSummary, type Sheet, type ShopOp, type StashOp,
+  type CharacterDraft, type EquipOp, type HelloMessage, type InnInfo, type LevelUpChoice, type LogEntry, type Me, type RoomListing, type SaveSummary, type Sheet, type ShopOp, type StashOp,
 } from '@trpg-kagaribi/shared';
 
 const TOKEN_KEY = 'kg-token';
@@ -59,6 +59,7 @@ export const api = {
   saves: () => request<SaveSummary[]>('GET', '/api/saves'),
   leaveSave: (id: string, charId: string) => request<{ ok: boolean }>('POST', `/api/saves/${encodeURIComponent(id)}/leave`, { charId }),
   saveLog: (id: string) => request<LogEntry[]>('GET', `/api/saves/${encodeURIComponent(id)}/log`),
+  listRooms: () => request<{ rooms: RoomListing[] }>('GET', '/api/rooms'),
   createRoom: () => request<{ code: string }>('POST', '/api/rooms', {}),
   findRoom: (code: string) => request<{ code: string }>('GET', `/api/rooms/${encodeURIComponent(code)}`),
 };

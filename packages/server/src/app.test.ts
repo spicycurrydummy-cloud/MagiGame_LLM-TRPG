@@ -193,3 +193,88 @@ test('長くさわられていないセーブは凍結し、PC を帰す', async
   const { db } = start();
   expect(freezeStale(db, 90)).toBe(0);
 });
+
+test('冒険が終わったら、卓主は同じ卓・同じ顔ぶれでロビーへ戻せる', async () => {
+  const none = { pc: -1, size: 'small' as const, item: '', condition: '', monsters: [], text: '', amount: 0 };
+  let turn = 0;
+  const built = buildApp({
+    dbFile: ':memory:',
+    llmAvailable: async () => true,
+    sessionDelays: NO_WAIT,
+    graceMs: 20,
+    gm: fakeGm({
+      judge: async (_c, decls) => ({ rulings: decls.map((d) => ({ pc: d.pc, kind: 'none' as const, skill: '', tier: 2, edge: 'none' as const, help_pc: -1, reason: '' })) }),
+      narrate: async (_ctx, input) => {
+        if (input.mode !== 'turn') return { narration: '幕が上がる。', ops: [] };
+        turn++;
+        return { narration: `進む ${turn}`, sceneNow: `s${Math.min(4, turn)}`, ops: turn >= 4 ? [{ ...none, op: 'ending_success' as const }] : [] };
+      },
+    }),
+  });
+  closers.push(() => built.app.close());
+  const { app } = built;
+  const ha = headers('token-host-0003', '卓主');
+  const hb = headers('token-gest-0004', '客人');
+  const pa = (await app.inject({ method: 'POST', url: '/api/characters', headers: ha, payload: draft('fighter', 'ガルド') })).json() as Sheet;
+  const pb = (await app.inject({ method: 'POST', url: '/api/characters', headers: hb, payload: draft('mage', 'ミリア') })).json() as Sheet;
+  const { code } = (await app.inject({ method: 'POST', url: '/api/rooms', headers: ha })).json() as { code: string };
+  const a = await connect(app, code, 'token-host-0003', '卓主');
+  const b = await connect(app, code, 'token-gest-0004', '客人');
+  await a.send({ t: 'set_scenario', scenarioId: 'premade-sewer' });
+  await a.send({ t: 'pick_pc', charId: pa.id });
+  await b.send({ t: 'pick_pc', charId: pb.id });
+  await a.send({ t: 'start' });
+  // 冒険の途中では戻せない
+  await a.send({ t: 'to_lobby' });
+  expect(a.state.errors.at(-1)).toMatch(/まだ終わっていません/);
+  for (let i = 0; i < 5; i++) {
+    await a.send({ t: 'declare', text: '先へ進む' });
+    await b.send({ t: 'pass' });
+    await flush(30);
+  }
+  expect(a.state.room!.play!.ended).toMatchObject({ result: 'success', writing: false });
+  // 卓主でなければ戻せない
+  await b.send({ t: 'to_lobby' });
+  expect(b.state.errors.at(-1)).toMatch(/卓主だけ/);
+  expect(b.state.room!.phase).toBe('play');
+  await a.send({ t: 'to_lobby' });
+  // 2 人とも同じ卓のロビーにいて、報酬を受けとった冒険者をまたえらべる
+  for (const x of [a, b]) {
+    expect(x.state.closed).toBeNull();
+    expect(x.state.room).toMatchObject({ code, phase: 'lobby' });
+    expect(x.state.room!.members.length).toBe(2);
+    expect(x.state.room!.lobby!.scenario).toBeNull();
+  }
+  const mine = a.state.room!.lobby!.myChars.find((c) => c.id === pa.id)!;
+  expect(mine).toMatchObject({ status: 'home' });
+  expect(mine.gold).toBeGreaterThan(30);
+  // 次の冒険を始められる
+  await a.send({ t: 'set_scenario', scenarioId: 'premade-feast' });
+  await a.send({ t: 'pick_pc', charId: pa.id });
+  await b.send({ t: 'pick_pc', charId: pb.id });
+  await a.send({ t: 'start' });
+  expect(b.state.room!.phase).toBe('play');
+  expect(b.state.room!.play!.scenario.id).toBe('premade-feast');
+});
+
+test('立っている卓の一覧: 卓主が載せた卓だけが並ぶ。入っていない人には見せない', async () => {
+  const { app } = start();
+  const ha = headers('token-host-0005', '卓主');
+  const hb = headers('token-gest-0006', '客人');
+  const { code } = (await app.inject({ method: 'POST', url: '/api/rooms', headers: ha })).json() as { code: string };
+  const a = await connect(app, code, 'token-host-0005', '卓主');
+  const list = async () => ((await app.inject({ url: '/api/rooms', headers: hb })).json() as { rooms: Array<{ code: string }> }).rooms;
+  expect((await app.inject({ url: '/api/rooms' })).statusCode).toBe(401);
+  // 載せると決めるまでは並ばない
+  expect(a.state.room!.lobby!.listed).toBe(false);
+  expect(await list()).toEqual([]);
+  await a.send({ t: 'set_scenario', scenarioId: 'premade-sewer' });
+  await a.send({ t: 'set_options', listed: true });
+  expect(await list()).toEqual([{ code, hostName: '卓主', phase: 'lobby', title: '地下水路の影喰い', members: 1, maxPlayers: a.state.room!.lobby!.maxPlayers }]);
+  // 卓主でない人は変えられない
+  const b = await connect(app, code, 'token-gest-0006', '客人');
+  await b.send({ t: 'set_options', listed: false });
+  expect((await list()).length).toBe(1);
+  await a.send({ t: 'set_options', listed: false });
+  expect(await list()).toEqual([]);
+});

@@ -31,7 +31,7 @@ const fileSchema = z.object({
   truth: text(800),
   success: text(300),
   failure: text(300),
-  npcs: z.array(z.object({ name: text(16), role: text(60), want: text(100), knows: text(140) })).max(6).optional().default([]),
+  npcs: z.array(z.object({ name: text(16), alias: text(24).optional(), role: text(60), want: text(100), knows: text(140) })).max(6).optional().default([]),
   scenes: z.array(sceneSchema).min(1).max(16),
 });
 

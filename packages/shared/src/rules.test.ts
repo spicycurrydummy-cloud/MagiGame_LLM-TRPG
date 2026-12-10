@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  ABILITIES, CLASS_IDS, CLASSES, FEAT_LIST, ITEMS, MEALS, MONSTERS, MONSTER_LIST, RECIPES, SPELLS, addItem, availableFeats, combineEdge, derive, encounterBudget,
+  ABILITIES, CLASS_IDS, CLASSES, FEAT_LIST, ITEMS, MEALS, MONSTERS, MONSTER_LIST, RECIPES, SPELLS, addItem, availableFeats, bagRoom, combineEdge, derive, encounterBudget,
   fillEncounter, findRecipe, gainXp, glossary, mealsOfDay, newSheet, removeItem, rollD20, rollDice, validateDraft, xpToNext, type CharacterDraft,
 } from './index.ts';
 
@@ -50,11 +50,24 @@ test('冒険点とレベルアップ', () => {
 
 test('持ち物: 重ねられる数と 10 枠', () => {
   const bag: Array<{ itemId: string; qty: number }> = [];
-  expect(addItem(bag, 'potion', 4)).toBe(true);
-  expect(bag).toEqual([{ itemId: 'potion', qty: 3 }, { itemId: 'potion', qty: 1 }]);
-  expect(removeItem(bag, 'potion', 2)).toBe(true);
+  // 同じ品は 1 束まで。こえるぶんは、1 つも入らない
+  expect(addItem(bag, 'potion', 4)).toBe(false);
+  expect(bag).toEqual([]);
+  expect(addItem(bag, 'potion', 2)).toBe(true);
+  expect(bagRoom(bag, 'potion')).toBe(1);
+  expect(addItem(bag, 'potion', 2)).toBe(false);
+  expect(addItem(bag, 'potion', 1)).toBe(true);
+  expect(bag).toEqual([{ itemId: 'potion', qty: 3 }]);
+  expect(bagRoom(bag, 'potion')).toBe(0);
+  expect(removeItem(bag, 'potion', 1)).toBe(true);
   expect(bag).toEqual([{ itemId: 'potion', qty: 2 }]);
   expect(removeItem(bag, 'potion', 3)).toBe(false);
+  // すでに 1 束をこえて持っている者からは取りあげないが、増やせもしない
+  const old = [{ itemId: 'potion', qty: 3 }, { itemId: 'potion', qty: 2 }];
+  expect(addItem(old, 'potion', 1)).toBe(false);
+  expect(old.length).toBe(2);
+  // 重ねられない品にはかぎりがない
+  expect(bagRoom(bag, 'rope')).toBe(Infinity);
   for (let i = 0; i < 9; i++) expect(addItem(bag, 'rope', 1)).toBe(true);
   expect(addItem(bag, 'rope', 1)).toBe(false);
   expect(bag.length).toBe(10);

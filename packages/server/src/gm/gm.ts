@@ -38,6 +38,8 @@ export interface GmContext {
   pcs: GmPc[];
   clues: string[];
   npcNotes: Array<{ name: string; note: string }>;
+  /** 一行がまだ名を知らない人物。語りや手がかりでは、名前ではなく呼び名で書く */
+  unnamed?: Array<{ name: string; alias: string }>;
   /** この組の直近のログ（古い順） */
   recent: string[];
   /** ほかの組が別の場所で動いている */
@@ -76,7 +78,7 @@ const judgeSchema = z.object({
 export type JudgeOut = z.infer<typeof judgeSchema>;
 
 export const OP_KINDS = [
-  'damage', 'condition', 'uncondition', 'give_item', 'take_item', 'gold', 'clue', 'npc',
+  'damage', 'condition', 'uncondition', 'give_item', 'take_item', 'gold', 'pay', 'clue', 'npc',
   'combat', 'camp', 'advantage', 'disadvantage', 'ending_success', 'ending_failure',
 ] as const;
 
@@ -219,6 +221,9 @@ export function renderContext(ctx: GmContext, opts: { secret?: boolean } = {}): 
   );
   if (ctx.clues.length) lines.push(`## 一行がつかんだ手がかり\n${ctx.clues.slice(-8).map((c) => `- ${clip(c, 80)}`).join('\n')}`);
   if (ctx.npcNotes.length) lines.push(`## 出会った人物\n${ctx.npcNotes.slice(-8).map((n) => `- ${n.name}: ${clip(n.note, 60)}`).join('\n')}`);
+  if (opts.secret !== false && ctx.unnamed?.length) {
+    lines.push(`## 一行がまだ名を知らない人物\n${ctx.unnamed.map((n) => `- ${n.name}（呼び名: ${n.alias}）`).join('\n')}\nこの人物たちは、語り・手がかり・覚え書き・敵の呼び名に名前を書かず、呼び名や見た目で書く。名前を出してよいのは、本人が名乗る、だれかが名を口にする、書きつけに名が記されている、という場面を語るときだけ。`);
+  }
   if (ctx.othersElsewhere) lines.push('（一行の一部は別行動で、ここにはいない。別行動の者が見聞きしたことを、この場の者は知らない）');
   if (ctx.recent.length) lines.push(`## 直近のやりとり\n${ctx.recent.join('\n')}`);
   return lines.join('\n\n');
@@ -237,10 +242,11 @@ reason は「なぜその判定か」を 30 字以内で。同じ PC に 2 つ�
 
 const OPS_RULES = `ops（起きた変化の申し出。なければ空の配列）で使える op:
 - damage: PC が傷を負う（罠・落下など）。pc と size（small/medium/large）。
-- condition / uncondition: PC に状態をつける／外す。pc と condition（${CONDITION_IDS.filter((c) => !['unconscious', 'defending', 'warded', 'hidden'].includes(c)).map((c) => `${c}=${CONDITIONS[c].name}`).join('、')}）。
-- give_item: PC が品を得る。pc と item。item はカタログの id（${ITEM_LIST.filter((i) => i.kind !== 'magic' && i.kind !== 'armor' && i.kind !== 'weapon' && i.kind !== 'shield').map((i) => `${i.id}=${i.name}`).join('、')}）。カタログにない「物語の品」（鍵・手紙など効果のない物）は item を空にして text に名前。
+- condition / uncondition: PC に状態をつける／外す。pc と condition（${CONDITION_IDS.filter((c) => !['unconscious', 'defending', 'warded', 'hidden'].includes(c)).map((c) => `${c}=${CONDITIONS[c].name}`).join('、')}）。戦闘の外で残る状態は poisoned だけ。転倒・拘束・盲目・恐怖・炎上は戦闘の中だけの状態で、戦闘の外では語りで表す。
+- give_item: PC が品を得る。pc と item。item はカタログの id（${ITEM_LIST.filter((i) => i.kind !== 'magic' && i.kind !== 'armor' && i.kind !== 'weapon' && i.kind !== 'shield').map((i) => `${i.id}=${i.name}`).join('、')}）。カタログにない「物語の品」（鍵・手紙など効果のない物）は item を空にして text に名前。カタログの品を渡せるのは、語りの中でその品そのものを手に入れたときだけ。カタログにない物（剣・鎧・麦・宝飾など）を、似た品や別の品の id で代用しない。そういう物は、物語の品として text に名前を書くか、何も渡さない。調べただけ・見つけただけで持ち去っていない物も渡さない。
 - take_item: PC が品を失う・渡す。pc と text に品の名前。
-- gold: 一行が金貨を得る。amount。報酬を受け取った・宝や財布を見つけたと語ったときだけ使う（戦利品の金貨はサーバが配るので申し出ない）。
+- gold: 一行が金貨を得る。amount。報酬を受け取った・宝や財布を見つけたと語ったときだけ使う（戦利品の金貨はサーバが配るので申し出ない）。PC が金貨を払う・渡す・失うときには使わない（それは pay）。
+- pay: PC が金貨を払う・渡す・賄賂にする・落とす。pc（払う者）と amount（払う枚数）。手持ちより多くは払えない。
 - clue: 一行が手がかりをつかんだ。text に 1 文で。
 - npc: 出会った人物の覚え書き。text に「名前: ひとこと」。
 - combat: 戦いが始まる。monsters に図鑑の id（場面の「出てくるかもしれない敵」から）。敵の呼び名を言いかえるなら text に 8 字以内の名前だけ（例: 影喰い鼠）。言いかえないなら text は空。

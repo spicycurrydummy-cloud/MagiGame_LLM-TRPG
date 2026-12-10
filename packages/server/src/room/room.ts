@@ -2,7 +2,7 @@
 // 卓は消えても、セーブはサーバに残る。
 import {
   COMPANION_KINDS, DEFAULT_MAX_PLAYERS, HARD_MAX_PLAYERS, LENGTHS, MAX_COMPANIONS, dangerOf,
-  type ClientMessage, type CompanionKind, type Danger, type Length, type LobbyView, type MemberView, type RoomView, type ScenarioCard,
+  type ClientMessage, type CompanionKind, type Danger, type Length, type LobbyView, type MemberView, type RoomListing, type RoomView, type ScenarioCard,
   type ServerMessage, type Sheet,
 } from '@trpg-kagaribi/shared';
 import type { Db } from '../db.ts';
@@ -54,6 +54,8 @@ export class Room {
   private danger: Danger = 1;
   private maxPlayers = DEFAULT_MAX_PLAYERS;
   private companions: CompanionKind[] = [];
+  /** 宿の「立っている卓」の一覧に載せる */
+  listed = false;
   private saveId: string | null = null;
   private llm = false;
   private emptyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -164,6 +166,19 @@ export class Room {
     };
   }
 
+  /** 宿の一覧むけの、卓のあらまし（載せていない卓・閉じた卓は null） */
+  listing(): RoomListing | null {
+    if (!this.listed || this.closed || this.members.length === 0) return null;
+    return {
+      code: this.code,
+      hostName: this.members.find((m) => m.playerId === this.hostId)?.name ?? '',
+      phase: this.session ? 'play' : 'lobby',
+      title: this.session?.save.title ?? this.scenario()?.card.title ?? '',
+      members: this.members.length,
+      maxPlayers: this.maxPlayers,
+    };
+  }
+
   /** 宿主がこの人を卓から外す（冒険中なら、PC は留守番になる） */
   kick(playerId: string, reason: string): void {
     const m = this.members.find((x) => x.playerId === playerId);
@@ -213,6 +228,22 @@ export class Room {
         if (!isHost) return fail('卓主だけが切り上げられます');
         return void this.endSession();
       }
+      if (msg.t === 'to_lobby') {
+        if (!isHost) return fail('卓主だけがロビーへ戻せます');
+        if (!this.session.save.ended) return fail('冒険がまだ終わっていません');
+        if (this.session.save.ended.writing) return fail('GM が顛末を綴っています。少し待ってください');
+        // 冒険者はもう宿へ帰っている（報酬も受けとっている）。卓と顔ぶれはそのままに、次の冒険をえらべる
+        this.session.stop();
+        this.session = null;
+        this.mode = 'new';
+        this.saveId = null;
+        this.scenarioId = null;
+        for (const x of this.members) {
+          x.charId = null;
+          x.consent = false;
+        }
+        return this.broadcast();
+      }
       if (msg.t === 'pick_pc') return fail(this.joinMidway(m, msg.charId));
       return fail(this.session.handle(playerId, msg));
     }
@@ -251,6 +282,7 @@ export class Room {
           for (const x of this.members) x.consent = false;
         }
         if (msg.maxPlayers !== undefined) this.maxPlayers = Math.min(HARD_MAX_PLAYERS, Math.max(this.members.length, 1, Math.round(Number(msg.maxPlayers)) || DEFAULT_MAX_PLAYERS));
+        if (typeof msg.listed === 'boolean') this.listed = msg.listed;
         if (Array.isArray(msg.companions)) this.companions = [...new Set(msg.companions.filter((k) => k in COMPANION_KINDS))].slice(0, MAX_COMPANIONS);
         break;
       case 'load_save':
@@ -463,6 +495,7 @@ export class Room {
       genError: this.genError,
       danger: this.danger,
       maxPlayers: this.maxPlayers,
+      listed: this.listed,
       companions: this.companions,
       saves: db.savesOf(ids, m.playerId).filter((s) => s.status === 'active'),
       save: save

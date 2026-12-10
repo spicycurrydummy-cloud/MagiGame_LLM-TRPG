@@ -1,7 +1,7 @@
 // 戦闘の処理。サイコロも数字もすべてここ（サーバ）で決める。GM は語るだけ。
 // タイマーや LLM は持たない。session.ts が step() を呼んで進める。
 import {
-  ABILITY_INFO, CLASSES, CONDITIONS, ITEMS, MONSTERS, MONSTER_LIST, SKILLS, SPELLS, combineEdge, dangerOf, derive, encounterBudget,
+  ABILITY_INFO, CLASSES, CONDITIONS, ITEMS, addItem, MONSTERS, MONSTER_LIST, SKILLS, SPELLS, combineEdge, dangerOf, derive, encounterBudget,
   fillEncounter, hasSpecial, itemName, rollD20, rollDice, rollDie,
   type Ability, type CombatAction, type CondInst, type ConditionId, type D20Roll, type Edge, type LogKind, type MonsterDef,
   type Rng, type RollInfo, type SkillId, type SpellDef,
@@ -132,6 +132,10 @@ function resolveDeath(env: Env, g: Group, pc: PcState): void {
 
 const DEFAULT_FRONT = new Set(['fighter', 'rogue', 'cleric']);
 export const defaultZone = (cls: string) => (DEFAULT_FRONT.has(cls) ? 'front' : 'back') as 'front' | 'back';
+/** 戦いの始めに立つ位置。前の戦いで動いた先は持ちこさない */
+export const homeZone = (p: PcState) => (p.companion ? (p.companion === 'shield' ? 'front' : 'back') : defaultZone(p.sheet.cls));
+/** 戦いの外まで残る状態。転倒・拘束などは戦いの中だけ */
+export const lastingCond = (id: ConditionId) => id === 'poisoned' || id === 'unconscious';
 
 /** 戦える仲間（留守番・重傷・死亡をのぞく。おともはふくむ） */
 export const fighters = (save: SaveState, g: Group): PcState[] => membersOf(save, g).filter((p) => !p.absent && !p.serious);
@@ -183,7 +187,8 @@ export function startCombat(env: Env, g: Group, kinds: string[], alias: string, 
     const d = derive(p.sheet, p.buff);
     const r = rollD20(d.initiative, d.initiativeAdv ? 'adv' : 'none', env.rng);
     inits.push({ id: pcId(p.sheet.id), v: r.total + 0.5 });
-    p.conds = p.conds.filter((c) => c.id !== 'hidden' && c.id !== 'defending');
+    p.conds = p.conds.filter((c) => lastingCond(c.id));
+    p.zone = homeZone(p);
   }
   const kindRoll: Record<string, number> = {};
   for (const e of enemies) {
@@ -958,7 +963,8 @@ export function finishCombat(env: Env, g: Group, result: Outcome): CombatSpoils 
   const names = [...new Set(c.enemies.map((e) => e.name.replace(/ [A-H]$/, '')))].join('、');
   g.combat = null;
   for (const p of party) {
-    p.conds = p.conds.filter((x) => x.id === 'poisoned' || x.id === 'unconscious');
+    p.conds = p.conds.filter((x) => lastingCond(x.id));
+    p.zone = homeZone(p);
     p.edge = null;
     if (p.hp <= 0 && !p.dead) {
       // 戦いが終われば、倒れた者は HP 1 で起き上がる（重傷の者は動けないまま）
@@ -980,12 +986,10 @@ export function finishCombat(env: Env, g: Group, result: Outcome): CombatSpoils 
     for (const e of c.enemies) {
       const drop = MONSTERS[e.monsterId]!.drop;
       if (!drop || e.fled || env.rng() >= 0.6 || alive.length === 0) continue;
-      const taker = alive[Math.floor(env.rng() * alive.length)]!;
-      const before = taker.sheet.items.length;
-      const stackable = taker.sheet.items.find((s) => s.itemId === drop && !s.name && s.qty < (ITEMS[drop]?.stack ?? 1));
-      if (stackable) stackable.qty++;
-      else if (before < 10) taker.sheet.items.push({ itemId: drop, qty: 1 });
-      else continue;
+      // くじで当たった者から順に、持てる者が拾う（同じ品は 1 束まで）。だれも持てなければ置いていく
+      const at = Math.floor(env.rng() * alive.length);
+      const taker = [...alive.slice(at), ...alive.slice(0, at)].find((p) => addItem(p.sheet.items, drop, 1));
+      if (!taker) continue;
       spoils.push(`${taker.sheet.name}が${ITEMS[drop]!.name}を手に入れた`);
     }
     env.log(g.id, 'reward', `勝利 ── ${spoils.join('、') || '戦利品はなかった'}`);

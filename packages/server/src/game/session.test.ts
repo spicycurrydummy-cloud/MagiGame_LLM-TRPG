@@ -146,6 +146,12 @@ test('別行動: 組が分かれると、ログも手がかりも GM への文�
   expect(contexts.at(-1)!.names).toEqual(['pc1', 'pc2']);
   expect(contexts.at(-1)!.recent).not.toContain('ここだけの話だ');
   expect(contexts.at(-1)!.recent).not.toContain('秘密');
+  // 別れた側からも、別れたあとの本隊の出来事は見えない（別れる前の記録は読める）
+  expect(session.view('o1').log.some((l) => l.text.includes('pc1とpc2だけが見た秘密'))).toBe(true);
+  const away = session.view('o3');
+  expect(away.log.some((l) => l.text.includes('pc1とpc2だけが見た秘密') || l.text === '表から入る')).toBe(false);
+  expect(away.log.some((l) => l.text === '幕が上がる。')).toBe(true);
+  expect(away.clues).toEqual(['pc3の組の手がかり']);
   // 合流: 申しこみ → 承諾。合流後も、分かれていたあいだのログは混ざらない
   const main = session.view('o1').me!.groupId;
   expect(session.handle('o3', { t: 'merge_request', groupId: main })).toBeNull();
@@ -156,6 +162,7 @@ test('別行動: 組が分かれると、ログも手がかりも GM への文�
   expect(merged.groups[0]!.memberIds.sort()).toEqual(['pc1', 'pc2', 'pc3']);
   expect(merged.log.some((l) => l.text.includes('pc3だけが見た秘密'))).toBe(false);
   expect(session.view('o3').log.some((l) => l.text.includes('pc3だけが見た秘密'))).toBe(true);
+  expect(session.view('o3').log.some((l) => l.text.includes('pc1とpc2だけが見た秘密'))).toBe(false);
   session.stop();
 });
 
@@ -169,9 +176,149 @@ test('留守番: 持ち主がいない PC は宣言を待たれない', async ()
   session.handle('o2', { t: 'pass' });
   expect(session.view('o1').turn.phase).toBe('judging'); // pc3 を待たない
   await flush();
-  expect(session.handle('o3', { t: 'declare', text: '戻った' })).toMatch(/GM が裁いて|少し待って/);
   session.setPresent('o3', true);
   expect(session.view('o1').party.find((p) => p.charId === 'pc3')!.absent).toBe(false);
+  session.stop();
+});
+
+test('次の手: GM が裁いているあいだの宣言は預かり、手番が空いたら宣言になる', async () => {
+  const { session } = setup(fakeGm({
+    judge: async (_c, decls) => ({ rulings: decls.map((d) => ({ pc: d.pc, kind: 'none' as const, skill: '', tier: 2, edge: 'none' as const, help_pc: -1, reason: '' })) }),
+  }));
+  session.begin();
+  await flush();
+  session.handle('o1', { t: 'declare', text: '扉を開ける' });
+  session.handle('o2', { t: 'pass' });
+  session.handle('o3', { t: 'pass' });
+  expect(session.view('o1').turn.phase).toBe('judging');
+  // 裁きのあいだに書いても断られず、「次の手」として全員に見える
+  expect(session.handle('o2', { t: 'declare', text: '先に廊下をのぞく' })).toBeNull();
+  expect(session.handle('o3', { t: 'declare', text: '後ろを見張る' })).toBeNull();
+  expect(session.view('o1').turn.queued.map((q) => q.text)).toEqual(['先に廊下をのぞく', '後ろを見張る']);
+  expect(session.view('o1').turn.declarations.find((d) => d.charId === 'pc2')!.text).toBeNull();
+  // 預けた手は取り消せる
+  expect(session.handle('o3', { t: 'undeclare' })).toBeNull();
+  expect(session.view('o1').turn.queued.map((q) => q.charId)).toEqual(['pc2']);
+  await flush();
+  // 語りが済むと、預けた手が宣言になっている（残りの人を少し待つ）
+  const v = session.view('o1');
+  expect(v.turn.phase).toBe('free');
+  expect(v.turn.queued).toEqual([]);
+  expect(v.turn.declarations.find((d) => d.charId === 'pc2')!.text).toBe('先に廊下をのぞく');
+  expect(v.turn.deadlineMs).not.toBeNull();
+  expect(session.logs.filter((l) => l.kind === 'declare').map((l) => l.text)).toEqual(['扉を開ける']);
+  session.stop();
+});
+
+test('名前: 一行がまだ知らない人物の名は呼び名で見せ、語りに名が出たら名前に戻る', async () => {
+  let turn = 0;
+  const seen: Array<Array<{ name: string; alias: string }>> = [];
+  const { session } = setup(
+    fakeGm({
+      judge: async (_c, decls) => ({ rulings: decls.map((d) => ({ pc: d.pc, kind: 'none' as const, skill: '', tier: 2, edge: 'none' as const, help_pc: -1, reason: '' })) }),
+      narrate: async (ctx, input) => {
+        if (input.mode !== 'turn') return { narration: '幕が上がる。', ops: [] };
+        seen.push(ctx.unnamed ?? []);
+        turn++;
+        return turn === 1
+          ? { narration: '帳簿の端に、走り書きがある。', ops: [op({ op: 'clue', text: 'ドルガンは組合を恨んでいる' })] }
+          : { narration: '大男は低く笑った。「ドルガンだ。覚えておけ」', ops: [] };
+      },
+    }),
+    { classes: ['fighter'] },
+  );
+  session.begin();
+  await flush();
+  session.handle('o1', { t: 'declare', text: '帳簿を調べる' });
+  await flush();
+  // 手帳の手がかりは、名前ではなく呼び名で出る。GM には「まだ名を知らない」と伝わっている
+  expect(session.view('o1').clues).toEqual(['頬に傷のある大男は組合を恨んでいる']);
+  expect(seen[0]!.map((n) => n.name)).toContain('ドルガン');
+  session.handle('o1', { t: 'declare', text: '名を問う' });
+  await flush();
+  // 語りで名が出たあとは、前の手がかりも名前で読める
+  expect(session.view('o1').clues).toEqual(['ドルガンは組合を恨んでいる']);
+  session.handle('o1', { t: 'declare', text: '身がまえる' });
+  await flush();
+  expect(seen[2]!.map((n) => n.name)).not.toContain('ドルガン');
+  session.stop();
+});
+
+test('金貨: 払うのは払った 1 人だけ。払う場面で、一行が金貨を得ることはない', async () => {
+  let turn = 0;
+  const { session, save } = setup(
+    fakeGm({
+      judge: async (_c, decls) => ({ rulings: decls.map((d) => ({ pc: d.pc, kind: 'none' as const, skill: '', tier: 2, edge: 'none' as const, help_pc: -1, reason: '' })) }),
+      narrate: async (_ctx, input) => {
+        if (input.mode !== 'turn') return { narration: '幕が上がる。', ops: [] };
+        turn++;
+        if (turn === 1) return { narration: '門番に金貨を握らせると、黙って道をあけた。', ops: [op({ op: 'pay', pc: 1, amount: 10 })] };
+        // 取りちがえ: 払う場面なのに「得る」を申し出た
+        if (turn === 2) return { narration: '女将に金貨を渡すと、奥の席へ通された。', ops: [op({ op: 'gold', amount: 15 })] };
+        if (turn === 3) return { narration: '渡し守に金貨を払った。', ops: [op({ op: 'gold', pc: 2, amount: -5 })] };
+        return { narration: '商人は礼を言い、金貨の袋を差しだした。一行はそれを受け取った。', ops: [op({ op: 'gold', amount: 9 })] };
+      },
+    }),
+  );
+  const gold = () => ['pc1', 'pc2', 'pc3'].map((id) => save.pcs[id]!.sheet.gold);
+  const turnOnce = async () => {
+    session.handle('o1', { t: 'declare', text: '進む' });
+    session.handle('o2', { t: 'pass' });
+    session.handle('o3', { t: 'pass' });
+    await flush();
+  };
+  session.begin();
+  await flush();
+  const [a, b, c] = gold() as [number, number, number];
+  await turnOnce();
+  expect(gold()).toEqual([a - 10, b, c]);
+  expect(session.logs.some((l) => l.text === 'pc1は金貨 10 枚を払った。')).toBe(true);
+  await turnOnce();
+  expect(gold()).toEqual([a - 10, b, c]);
+  await turnOnce();
+  expect(gold()).toEqual([a - 10, b - 5, c]);
+  await turnOnce();
+  expect(gold()).toEqual([a - 10 + 3, b - 5 + 3, c + 3]);
+  session.stop();
+});
+
+test('品: 語りに出てこない品は渡さない。同じ場面で渡せる数にはかぎりがある', async () => {
+  let turn = 0;
+  const { session, save } = setup(
+    fakeGm({
+      judge: async (_c, decls) => ({ rulings: decls.map((d) => ({ pc: d.pc, kind: 'none' as const, skill: '', tier: 2, edge: 'none' as const, help_pc: -1, reason: '' })) }),
+      narrate: async (_ctx, input) => {
+        if (input.mode !== 'turn') return { narration: '幕が上がる。', ops: [] };
+        turn++;
+        // 取りちがえ: 鎧と剣を調べただけなのに、手近な id（根菜）を渡そうとした
+        if (turn === 1) return { narration: '錆びた鎧と剣を調べる。鎧の胸には王家の紋が刻まれている。', ops: [op({ op: 'give_item', pc: 1, item: 'root' }), op({ op: 'give_item', pc: 1, item: 'root' })] };
+        // 取りちがえ: カタログにない物を、名前つきで別の id に載せた
+        if (turn === 2) return { narration: '台座から錆びた剣を引きぬいた。', ops: [op({ op: 'give_item', pc: 1, item: 'root', text: '錆びた剣' })] };
+        // 正しい使いかた。ただし、同じ場面で渡せるのは 5 つまで
+        return { narration: '畑の隅で、土のついた根菜を掘りだした。', ops: Array.from({ length: 4 }, () => op({ op: 'give_item', pc: 1, item: 'root' })) };
+      },
+    }),
+    { classes: ['fighter'] },
+  );
+  const roots = () => save.pcs.pc1!.sheet.items.filter((s) => s.itemId === 'root').reduce((n, s) => n + s.qty, 0);
+  session.begin();
+  await flush();
+  session.handle('o1', { t: 'declare', text: '鎧と剣を調べる' });
+  await flush();
+  expect(roots()).toBe(0);
+  session.handle('o1', { t: 'declare', text: '剣を抜く' });
+  await flush();
+  expect(roots()).toBe(0);
+  expect(save.pcs.pc1!.sheet.items.some((s) => s.name === '錆びた剣')).toBe(true);
+  session.handle('o1', { t: 'declare', text: '畑を掘る' });
+  await flush();
+  expect(roots()).toBe(4);
+  session.handle('o1', { t: 'declare', text: 'もっと掘る' });
+  await flush();
+  expect(roots()).toBe(5);
+  session.handle('o1', { t: 'declare', text: 'まだ掘る' });
+  await flush();
+  expect(roots()).toBe(5);
   session.stop();
 });
 
@@ -206,6 +353,56 @@ test('戦闘 → 勝利 → GM がその後を語る', async () => {
   expect(events[0]).toContain('勝った');
   expect(v.bestiary).toEqual(['giant_rat']);
   expect(save.pcs.pc1!.sheet.gold).toBeGreaterThan(30);
+  session.stop();
+});
+
+test('転倒や拘束は戦いの中だけ。隊列も戦いごとに初めの位置へ戻る', async () => {
+  let turns = 0;
+  const { session, save } = setup(
+    fakeGm({
+      judge: async (_c, decls) => ({ rulings: decls.map((d) => ({ pc: d.pc, kind: 'none' as const, skill: '', tier: 2, edge: 'none' as const, help_pc: -1, reason: '' })) }),
+      narrate: async (_ctx, input) => {
+        if (input.mode !== 'turn') return { narration: input.mode, ops: [] };
+        turns++;
+        return turns === 1
+          ? { narration: '足を取られ、毒の棘が刺さる。', ops: [op({ op: 'condition', pc: 1, condition: 'prone' }), op({ op: 'condition', pc: 1, condition: 'restrained' }), op({ op: 'condition', pc: 1, condition: 'poisoned' })] }
+          : { narration: '鼠が飛びだす。', ops: [op({ op: 'combat', monsters: ['giant_rat'] })] };
+      },
+    }),
+    { rng: fixed(20), classes: ['fighter'] },
+  );
+  const pc = save.pcs.pc1!;
+  session.begin();
+  await flush();
+  session.handle('o1', { t: 'declare', text: '茂みを抜ける' });
+  await flush();
+  // 戦いの外では、解けるきっかけのない転倒・拘束はつかない
+  expect(pc.conds.map((c) => c.id)).toEqual(['poisoned']);
+
+  // 前の戦いから持ちこした位置と状態（古いセーブ）も、戦いの始めに消える
+  pc.zone = 'back';
+  pc.conds.push({ id: 'restrained' });
+  session.handle('o1', { t: 'declare', text: '先へ進む' });
+  await flush();
+  let v = session.view('o1');
+  expect(v.turn.phase).toBe('combat');
+  expect(pc.zone).toBe('front');
+  expect(pc.conds.map((c) => c.id)).toEqual(['poisoned']);
+
+  // 戦いの中で下がり、拘束されたまま勝っても、終われば元どおり
+  pc.zone = 'back';
+  pc.conds.push({ id: 'restrained' }, { id: 'prone', rounds: 1 });
+  for (const e of save.groups[0]!.combat!.enemies) e.hp = 1;
+  pc.zone = 'front';
+  for (let i = 0; i < 20 && v.combat; i++) {
+    const foe = v.combat.order.find((c) => c.side === 'enemy' && c.hpState !== 'down' && c.hpState !== 'gone');
+    if (v.combat.mine?.main && foe) session.handle('o1', { t: 'combat', action: { a: 'attack', target: foe.id } });
+    await flush();
+    v = session.view('o1');
+  }
+  expect(v.combat).toBeNull();
+  expect(pc.conds.some((c) => c.id === 'restrained' || c.id === 'prone')).toBe(false);
+  expect(pc.zone).toBe('front');
   session.stop();
 });
 

@@ -33,7 +33,7 @@ const sceneSchema = z.object({
   safe: z.boolean().optional().default(false),
 });
 
-const npcSchema = z.object({ name: z.string().min(1), role: z.string(), want: z.string(), knows: z.string() });
+const npcSchema = z.object({ name: z.string().min(1), alias: z.string().optional().default(''), role: z.string(), want: z.string(), knows: z.string() });
 
 const WORLD = `舞台は中世ファンタジーの世界。剣と魔法、竜と遺跡、港町と森と山、にぎやかな酒場と旨い料理。色の濃い絵物語のような雰囲気。冒険者は宿「踊る大鍋亭」を根城にしている。
 - 既存の作品の固有名詞（人物・地名・組織）は使わず、すべて新しく作る。
@@ -176,16 +176,16 @@ ${isFirst ? '- 最初の場面は、依頼を受けて支度をする安全な�
       [
         {
           role: 'system',
-          content: `あなたは TRPG のシナリオ作家。${WORLD}\n\nシナリオの主な登場人物を 3〜5 人書く。依頼人、敵役、鍵を握る脇役を入れる。\n- name: 名前（新しく作る）。role: 立場（30 字以内）。want: 望み（40 字以内）。knows: 知っていること・隠していること（60 字以内）。`,
+          content: `あなたは TRPG のシナリオ作家。${WORLD}\n\nシナリオの主な登場人物を 3〜5 人書く。依頼人、敵役、鍵を握る脇役を入れる。\n- name: 名前（新しく作る。肩書きは付けず名前だけ）。alias: その人の名をまだ知らない者から見た呼び名（見た目か肩書きで 12 字以内。正体や悪事は書かない。例: 頬に傷のある大男）。role: 立場（30 字以内）。want: 望み（40 字以内）。knows: 知っていること・隠していること（60 字以内）。`,
         },
         { role: 'user', content: `# シナリオ「${outline.title}」（${outline.stage}）\n真相: ${clip(outline.truth, 500)}\n\n場面: ${scenes.map((s) => `「${s.title}」`).join(' → ')}` },
       ],
       {
         type: 'object',
         required: ['npcs'],
-        properties: { npcs: { type: 'array', minItems: 3, maxItems: 5, items: { type: 'object', required: ['name', 'role', 'want', 'knows'], properties: { name: str, role: str, want: str, knows: str } } } },
+        properties: { npcs: { type: 'array', minItems: 3, maxItems: 5, items: { type: 'object', required: ['name', 'alias', 'role', 'want', 'knows'], properties: { name: str, alias: str, role: str, want: str, knows: str } } } },
       },
-      (t) => z.object({ npcs: z.array(npcSchema) }).parse(JSON.parse(t)).npcs.slice(0, 5).map((n) => ({ name: clip(n.name, 16), role: clip(n.role, 50), want: clip(n.want, 80), knows: clip(n.knows, 120) })),
+      (t) => z.object({ npcs: z.array(npcSchema) }).parse(JSON.parse(t)).npcs.slice(0, 5).map((n) => ({ name: clip(n.name, 16), ...(n.alias.trim() ? { alias: clip(n.alias, 24) } : {}), role: clip(n.role, 50), want: clip(n.want, 80), knows: clip(n.knows, 120) })),
       700,
     );
   } catch {
