@@ -1,0 +1,23 @@
+{
+  "name": "trpg-kagaribi",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,green \"npm run dev -w @trpg-kagaribi/server\" \"npm run dev -w @trpg-kagaribi/client\"",
+    "build": "npm run build -w @trpg-kagaribi/client",
+    "start": "npm run start -w @trpg-kagaribi/server",
+    "host": "npm run build && npm run start",
+    "admin": "npm run admin -w @trpg-kagaribi/server --silent",
+    "share": "npm run build && npm run share -w @trpg-kagaribi/server",
+    "test": "vitest run",
+    "typecheck": "tsc -p packages/shared && tsc -p packages/server && tsc -p packages/client"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}
