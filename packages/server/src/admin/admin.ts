@@ -9,6 +9,7 @@ import { NAME_MAX } from '@trpg-kagaribi/shared';
 import type { buildApp } from '../app.ts';
 import { config } from '../config.ts';
 import { cleanName, guestOwnerId, sha256 } from '../identity.ts';
+import { library } from '../scenario/library.ts';
 import { ADMIN_PAGE } from './page.ts';
 
 type Built = ReturnType<typeof buildApp>;
@@ -72,12 +73,14 @@ export function buildAdmin(built: Built, opts: { key: string; port: number; publ
       publicUrl: opts.publicUrl,
       gameUrl: `http://127.0.0.1:${config.port}`,
       llm: await built.llmAvailable(),
+      scenarios: library.scenarios.map((s) => ({ id: s.card.id, title: s.card.title, scenes: s.scenes.length })),
+      scenarioErrors: library.errors,
       model: config.llmModel,
       guests: db.guests().map((g) => {
         const owner = guestOwnerId(g.id);
         const at = tables.filter((t) => t.members.some((m) => m.playerId === owner));
         return {
-          id: g.id, name: g.name, status: g.status, createdAt: g.createdAt, lastSeen: g.lastSeen,
+          id: g.id, name: g.name, status: g.status, link: g.pass ? inviteLink(g.pass) : null, createdAt: g.createdAt, lastSeen: g.lastSeen,
           characters: db.countCharacters(owner),
           online: at.some((t) => t.members.some((m) => m.playerId === owner && m.connected)),
           rooms: at.map((t) => t.code),
@@ -87,6 +90,12 @@ export function buildAdmin(built: Built, opts: { key: string; port: number; publ
     };
   });
 
+  // シナリオの棚（content/scenarios）を読み直す
+  app.post('/api/scenarios/reload', async () => {
+    const shelf = library.reload();
+    return { count: shelf.scenarios.length, errors: shelf.errors };
+  });
+
   // 招待を作る。招待の文は、この返事でしか見られない（台帳にはハッシュだけ）
   app.post('/api/guests', async (req) => {
     const name = cleanName((req.body as { name?: unknown } | null)?.name);
@@ -94,15 +103,15 @@ export function buildAdmin(built: Built, opts: { key: string; port: number; publ
     if (db.guests().length >= 50) throw fail(400, '招待できるのは 50 人までです');
     const id = crypto.randomBytes(8).toString('hex');
     const code = newInvite();
-    db.putInvite(id, name, sha256(code));
+    db.putInvite(id, name, sha256(code), code);
     return { id, link: inviteLink(code) };
   });
   // 招待を出しなおす（ブラウザを替えた・招待の文をなくした）。冒険者はそのまま引きつぐ
   app.post('/api/guests/:id/reinvite', async (req) => {
     const g = guestOf(req);
-    kick(g.id, '宿主が招待を出しなおしました。新しい招待から入ってください');
+    kick(g.id, '宿主が入口を作りなおしました。新しい入口から入ってください');
     const code = newInvite();
-    db.putInvite(g.id, g.name, sha256(code));
+    db.putInvite(g.id, g.name, sha256(code), code);
     return { id: g.id, link: inviteLink(code) };
   });
   app.post('/api/guests/:id/kick', async (req) => {
@@ -118,8 +127,7 @@ export function buildAdmin(built: Built, opts: { key: string; port: number; publ
   app.post('/api/guests/:id/unban', async (req) => {
     const g = guestOf(req);
     if (g.status !== 'banned') throw fail(400, 'この人は止められていません');
-    // ブラウザと結びついていれば元どおり。結びついていなければ、招待の出しなおしが要る
-    if (!g.bound) throw fail(400, '招待を出しなおしてください');
+    if (!g.pass) throw fail(400, '入口を作りなおしてください');
     db.setGuestStatus(g.id, 'active');
     return { ok: true };
   });

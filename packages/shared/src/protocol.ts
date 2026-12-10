@@ -31,6 +31,8 @@ export interface ScenarioCard {
   /** おすすめの危険度 */
   danger: Danger;
   premade: boolean;
+  /** 表紙の絵の URL（シナリオのフォルダに cover.jpg があるとき） */
+  cover?: string;
   /** 舞台をひとことで（「港町の地下水路」など） */
   stage: string;
 }
@@ -227,6 +229,18 @@ export interface CombatantView {
   guardedBy?: string;
 }
 
+/** 戦闘のひと区切り（だれかの 1 行動）で起きたこと。画面の演出に使う */
+export interface CombatFx {
+  /** 区切りの通し番号。変わったら新しい演出 */
+  seq: number;
+  /** 動いた者 */
+  actor: string | null;
+  /** HP が動いた者。delta が負ならダメージ、正なら回復 */
+  hits: { id: string; delta: number }[];
+  /** その区切りの記録（新しいものから 4 行まで） */
+  lines: string[];
+}
+
 export interface CombatView {
   round: number;
   /** 行動順 */
@@ -235,6 +249,9 @@ export interface CombatView {
   /** 自分の番なら、残っている行動 */
   mine: { main: boolean; move: boolean; minor: boolean; freePending: boolean } | null;
   deadlineMs: number | null;
+  fx: CombatFx | null;
+  /** 決着がついた（このあと戦闘の画面が閉じる） */
+  result: 'victory' | 'defeat' | 'fled' | null;
 }
 
 export type CombatAction =

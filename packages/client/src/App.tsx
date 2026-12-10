@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { NAME_MAX, type Me } from '@trpg-kagaribi/shared';
-import { api, saveLocalIdentity } from './api.ts';
+import { api, localIdentity, saveLocalIdentity } from './api.ts';
 import { setMood } from './audio.ts';
 import { GlossaryModal } from './Glossary.tsx';
 import { Inn } from './Inn.tsx';
@@ -43,47 +43,52 @@ function inviteFromUrl(): string {
   return new URLSearchParams(location.hash.slice(1)).get('invite')?.trim() ?? '';
 }
 
-/** 招待制の宿: 宿主からもらった招待の文で、このブラウザを宿帳に結びつける */
+/** 招待制の宿: 宿主からもらった入口の文で、このブラウザを宿帳に結びつける。入口の URL を開いたなら、何も入れずに通す */
 function InviteEntry({ onDone }: { onDone: () => void }) {
   const [invite, setInvite] = useState(inviteFromUrl);
-  const [name, setName] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  // 招待の URL を丸ごと貼られても、文だけを取り出す
+  const [busy, setBusy] = useState(() => !!inviteFromUrl());
+  // 入口の URL を丸ごと貼られても、文だけを取り出す
   const code = (invite.split('invite=').pop() ?? '').trim();
-  const submit = async () => {
-    const n = name.trim();
-    if (!n || !code || busy) return;
+  const submit = async (c: string) => {
+    if (!c) return;
     setBusy(true);
     setError('');
-    saveLocalIdentity(n);
+    // 名は宿主が宿帳に記したものを使う。ここでは、このブラウザの合い言葉だけを作る
+    saveLocalIdentity(localIdentity()?.name ?? '客人');
     try {
-      await api.join(code, n);
-      history.replaceState(null, '', '/');
+      await api.join(c, '');
+      // 入口の文を URL から消す（卓の指定 ?room= は残す）
+      history.replaceState(null, '', location.pathname + location.search);
       onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    } finally {
       setBusy(false);
     }
   };
+  useEffect(() => {
+    const c = inviteFromUrl();
+    if (c) void submit(c);
+    // 開いたときに 1 度だけ
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (busy && !error) return <div className="gate"><p className="thinking">帳場の主人が、宿帳を確かめている…</p></div>;
   return (
     <div className="gate">
       <div className="gate-card">
         <h1><span className="eyebrow">冒険酒場</span>踊る大鍋亭</h1>
         <p className="tagline">扉には「招かれた者のみ」の札。帳場の主人が、こちらを値踏みしている。</p>
-        <p>「招待状を拝見。それから、宿帳に名を」</p>
-        <input value={invite} maxLength={300} placeholder="宿主からもらった招待の文" onChange={(e) => setInvite(e.target.value)} />
-        <input value={name} maxLength={NAME_MAX} placeholder="あなたの名" autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void submit()} />
+        <p>「入口の文を拝見」</p>
+        <input value={invite} maxLength={400} placeholder="宿主からもらった入口の URL" autoFocus onChange={(e) => setInvite(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void submit(code)} />
         {error && <p className="error">{error}</p>}
-        <button className="primary big" disabled={!name.trim() || !code || busy} onClick={() => void submit()}>宿帳に記す</button>
-        <p className="muted small">招待は 1 度きり。記したあとは、このブラウザが覚えている。別のブラウザや端末で入るなら、宿主に招待を出しなおしてもらうこと。</p>
+        <button className="primary big" disabled={!code || busy} onClick={() => void submit(code)}>扉を叩く</button>
+        <p className="muted small">宿主からもらった入口の URL を開けば、そのまま入れる。入口が変わったときや、別の端末で入るときも、同じようにもらった URL を開く。</p>
       </div>
     </div>
   );
 }
 
-function RoomScreen({ code, onExit }: { code: string; onExit: () => void }) {
+function RoomScreen({ code, onExit, invite }: { code: string; onExit: () => void; invite: boolean }) {
   const conn = useRoom(code);
   const [glossary, setGlossary] = useState(false);
   const { room } = conn;
@@ -133,7 +138,7 @@ function RoomScreen({ code, onExit }: { code: string; onExit: () => void }) {
               <button className="ghost" onClick={() => { conn.send({ t: 'leave' }); onExit(); }}>宿へ戻る</button>
             </div>
           </header>
-          <Lobby room={room} send={conn.send} />
+          <Lobby room={room} send={conn.send} invite={invite} />
         </div>
       ) : null}
       {glossary && <GlossaryModal onClose={() => setGlossary(false)} bestiary={room.play?.bestiary} recipes={room.play?.recipes} />}
@@ -151,6 +156,10 @@ export function App() {
     api.me().then(setMe, (e: unknown) => setFailed(e instanceof Error ? e.message : String(e)));
   }, []);
   useEffect(load, [load]);
+  // もう入っているブラウザで入口の URL を開いたら、文だけを URL から消す
+  useEffect(() => {
+    if (me?.id && inviteFromUrl()) history.replaceState(null, '', location.pathname + location.search);
+  }, [me]);
 
   useEffect(() => {
     const onPop = () => setCode(roomFromUrl());
@@ -184,7 +193,7 @@ export function App() {
   } else if (me.id === null) {
     body = me.access === 'invite' ? <InviteEntry onDone={load} /> : <NameEntry onDone={load} />;
   } else if (code) {
-    body = <RoomScreen key={code} code={code} onExit={exit} />;
+    body = <RoomScreen key={code} code={code} onExit={exit} invite={me.access === 'invite'} />;
   } else {
     body = <Inn me={me} onEnterRoom={enter} />;
   }

@@ -9,7 +9,7 @@ import type { Db } from '../db.ts';
 import { Session, createSave } from '../game/session.ts';
 import type { SaveState, Scenario } from '../game/state.ts';
 import type { Gm } from '../gm/gm.ts';
-import { PREMADE } from '../scenario/premade.ts';
+import { library } from '../scenario/library.ts';
 
 /** 接続が切れた人を、留守番にするまで・席から外すまで待つ時間 */
 export const DISCONNECT_GRACE_MS = 45_000;
@@ -85,7 +85,7 @@ export class Room {
   }
 
   private scenario(): Scenario | null {
-    return [...PREMADE, ...this.generated].find((s) => s.card.id === this.scenarioId) ?? null;
+    return [...library.scenarios, ...this.generated].find((s) => s.card.id === this.scenarioId) ?? null;
   }
 
   // ===== 接続 =====
@@ -233,7 +233,7 @@ export class Room {
       case 'set_scenario':
         if (!isHost) return;
         {
-          const s = [...PREMADE, ...this.generated].find((x) => x.card.id === msg.scenarioId);
+          const s = [...library.scenarios, ...this.generated].find((x) => x.card.id === msg.scenarioId);
           if (!s) return fail('その筋書きはありません');
           this.scenarioId = s.card.id;
           this.danger = s.card.danger;
@@ -450,7 +450,7 @@ export class Room {
   private lobbyView(m: Member): LobbyView {
     const db = this.deps.db;
     const ids = this.members.map((x) => x.playerId);
-    const scenarios: ScenarioCard[] = [...this.generated, ...PREMADE].map((s) => s.card);
+    const scenarios: ScenarioCard[] = [...this.generated, ...library.scenarios].map((s) => s.card);
     const required = this.requiredOwners();
     const save = this.saveId ? db.save(this.saveId) : null;
     const myChars = db.charactersOf(m.playerId).filter((c) => c.status === 'home' || (this.saveId !== null && c.saveId === this.saveId && c.status === 'away'));

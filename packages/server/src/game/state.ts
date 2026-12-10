@@ -1,6 +1,6 @@
 // セーブデータの形。まるごと JSON にして SQLite に入れる（ログだけは別の表）。
 import type {
-  Buff, CompanionKind, CondInst, Danger, Edge, PendingRoll, RewardView, ScenarioCard, Sheet, SkillId, Ability, Zone,
+  Buff, CombatFx, CompanionKind, CondInst, Danger, Edge, PendingRoll, RewardView, ScenarioCard, Sheet, SkillId, Ability, Zone,
 } from '@trpg-kagaribi/shared';
 
 export interface Scene {
@@ -109,6 +109,10 @@ export interface Combat {
   fled: string[];
   /** 敵の総 HP（士気の判断に使う） */
   totalEnemyHp: number;
+  /** いちばん新しいひと区切り（画面の演出に使う） */
+  fx?: CombatFx;
+  /** 決着がついた。画面に見せる間をおいてから、戦闘を片づける */
+  result?: 'victory' | 'defeat' | 'fled';
 }
 
 export interface TurnState {

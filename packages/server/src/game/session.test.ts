@@ -9,14 +9,14 @@ import { Session, createSave } from './session.ts';
 const NO_WAIT = { declareMs: 60_000, rollMs: 60_000, turnMs: 60_000, enemyMs: 0 };
 const op = (o: Partial<RawOp> & Pick<RawOp, 'op'>): RawOp => ({ pc: -1, size: 'small', item: '', condition: '', monsters: [], text: '', amount: 0, ...o });
 
-function setup(gm: Gm, opts: { danger?: 1 | 2 | 3; scenario?: number; rng?: () => number; classes?: Array<Parameters<typeof sheetOf>[0]> } = {}) {
+function setup(gm: Gm, opts: { danger?: 1 | 2 | 3; scenario?: number; rng?: () => number; classes?: Array<Parameters<typeof sheetOf>[0]>; enemyMs?: number } = {}) {
   const db = openDb(':memory:');
   const sheets: Sheet[] = (opts.classes ?? ['fighter', 'rogue', 'mage']).map((c, i) => sheetOf(c, `pc${i + 1}`, `o${i + 1}`));
   for (const s of sheets) db.saveCharacter(s);
   const save = createSave(PREMADE[opts.scenario ?? 0]!, opts.danger ?? 1, sheets, []);
   db.putSave(save);
   let changes = 0;
-  const session = new Session(save, [], { db, gm, rng: opts.rng ?? fixed(15), onChange: () => changes++, delays: NO_WAIT });
+  const session = new Session(save, [], { db, gm, rng: opts.rng ?? fixed(15), onChange: () => changes++, delays: { ...NO_WAIT, enemyMs: opts.enemyMs ?? 0 } });
   return { db, save, session, changes: () => changes };
 }
 
@@ -206,6 +206,49 @@ test('戦闘 → 勝利 → GM がその後を語る', async () => {
   expect(events[0]).toContain('勝った');
   expect(v.bestiary).toEqual(['giant_rat']);
   expect(save.pcs.pc1!.sheet.gold).toBeGreaterThan(30);
+  session.stop();
+});
+
+test('戦闘は 1 行動ずつ間をおいて進み、決着を見せてから片づく', async () => {
+  const { session } = setup(
+    fakeGm({
+      judge: async (_c, decls) => ({ rulings: decls.map((d) => ({ pc: d.pc, kind: 'none' as const, skill: '', tier: 2, edge: 'none' as const, help_pc: -1, reason: '' })) }),
+      narrate: async (_ctx, input) => ({ narration: input.mode, ops: input.mode === 'turn' ? [op({ op: 'combat', monsters: ['giant_rat'], text: '' })] : [] }),
+    }),
+    { rng: fixed(20), classes: ['fighter'], enemyMs: 30 },
+  );
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  session.begin();
+  await flush();
+  session.handle('o1', { t: 'declare', text: '水路に踏みこむ' });
+  await flush();
+  let sawResult = false;
+  let lastSeq = 0;
+  for (let i = 0; i < 200 && session.view('o1').combat; i++) {
+    const v = session.view('o1').combat!;
+    if (v.fx) {
+      // 区切りは 1 つずつ増える（まとめて飛ばない）
+      expect(v.fx.seq - lastSeq).toBeLessThanOrEqual(1);
+      lastSeq = v.fx.seq;
+    }
+    if (v.result) {
+      sawResult = true;
+      expect(v.mine).toBeNull();
+      expect(session.handle('o1', { t: 'combat', action: { a: 'defend' } })).toMatch(/決着/);
+    }
+    const foe = v.order.find((c) => c.side === 'enemy' && c.hpState !== 'down' && c.hpState !== 'gone');
+    if (v.mine?.main && foe) {
+      session.handle('o1', { t: 'combat', action: { a: 'attack', target: foe.id } });
+      const fx = session.view('o1').combat!.fx!;
+      expect(fx.actor).toBe('pc:pc1');
+      expect(fx.hits.some((h) => h.id === foe.id && h.delta < 0)).toBe(true);
+      expect(fx.lines.length).toBeGreaterThan(0);
+      lastSeq = fx.seq;
+    }
+    await wait(10);
+  }
+  expect(sawResult).toBe(true);
+  expect(session.view('o1').combat).toBeNull();
   session.stop();
 });
 

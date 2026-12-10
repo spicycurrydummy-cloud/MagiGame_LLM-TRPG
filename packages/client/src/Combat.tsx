@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import {
   ITEMS, SPELLS, TEXT_MAX, derive, hasSpecial, itemName, signed,
-  type ClientMessage, type CombatAction, type CombatantView, type PlayView, type Zone,
+  type ClientMessage, type CombatAction, type CombatFx, type CombatantView, type PlayView, type Zone,
 } from '@trpg-kagaribi/shared';
 import { Conds, HpBar, Term, useCountdown } from './ui.tsx';
 
@@ -15,7 +15,8 @@ interface Picking {
   make: (target: string) => CombatAction;
 }
 
-function Card({ c, play, turn, pickable, onPick, isMe }: { c: CombatantView; play: PlayView; turn: boolean; pickable: boolean; onPick: () => void; isMe: boolean }) {
+function Card({ c, play, turn, pickable, onPick, isMe, fx }: { c: CombatantView; play: PlayView; turn: boolean; pickable: boolean; onPick: () => void; isMe: boolean; fx: CombatFx | null }) {
+  const hit = fx?.hits.find((h) => h.id === c.id);
   const known = c.monsterId && play.bestiary.includes(c.monsterId);
   const out = c.hpState === 'down' || c.hpState === 'gone';
   return (
@@ -31,6 +32,10 @@ function Card({ c, play, turn, pickable, onPick, isMe }: { c: CombatantView; pla
       <HpBar hp={c.hp} max={c.maxHp} state={c.hpState} />
       <Conds conds={c.conds} />
       {c.guardedBy && <span className="guarded">{c.guardedBy} が庇っている</span>}
+      {/* 演出。key を区切りの番号にして、区切りごとに 1 度だけ動かす */}
+      {fx && fx.actor === c.id && <span key={`a${fx.seq}`} className="fx-flash act" />}
+      {fx && hit && <span key={`h${fx.seq}`} className={`fx-flash ${hit.delta < 0 ? 'dmg' : 'heal'}`} />}
+      {fx && hit && <span key={`n${fx.seq}`} className={`fx-num ${hit.delta < 0 ? 'dmg' : 'heal'}`}>{hit.delta < 0 ? hit.delta : `+${hit.delta}`}</span>}
     </div>
   );
 }
@@ -74,7 +79,7 @@ export function Combat({ play, send, stamp }: { play: PlayView; send: (m: Client
           {list.map((c) => {
             const alive = c.hpState !== 'gone' && (c.hpState !== 'down' || side === 'party');
             const pickable = !!pick && pick.side === side && alive && (pick.self || c.id !== myC?.id);
-            return <Card key={c.id} c={c} play={play} turn={c.id === combat.turnId} pickable={pickable} onPick={() => pick && act(pick.make(c.id))} isMe={c.id === myC?.id} />;
+            return <Card key={c.id} c={c} play={play} turn={c.id === combat.turnId} pickable={pickable} onPick={() => pick && act(pick.make(c.id))} isMe={c.id === myC?.id} fx={combat.fx} />;
           })}
         </div>
       </div>
@@ -90,7 +95,7 @@ export function Combat({ play, send, stamp }: { play: PlayView; send: (m: Client
       <div className="combat-head">
         <b>戦闘　第 {combat.round} ラウンド</b>
         <span>
-          {current ? `${current.name} の番` : '…'}
+          {combat.result ? '決着' : current ? `${current.name} の番` : '…'}
           {left !== null && <span className={`timer ${left <= 10 ? 'hot' : ''}`}>残り {left} 秒</span>}
         </span>
       </div>
@@ -108,6 +113,16 @@ export function Combat({ play, send, stamp }: { play: PlayView; send: (m: Client
         <div className="field-mid">⚔</div>
         {row('party', 'front')}
         {row('party', 'back')}
+        {combat.result && (
+          <div className={`fx-result ${combat.result}`}>
+            <b>{combat.result === 'victory' ? '勝利' : combat.result === 'defeat' ? '敗北' : '離脱'}</b>
+            <span>{combat.result === 'victory' ? '戦いは決した。' : combat.result === 'defeat' ? '一行は力尽きた……。' : '一行は戦いから逃れた。'}</span>
+          </div>
+        )}
+      </div>
+      {/* いま起きたこと。記録を追わなくても、盤面のそばで読める */}
+      <div className="fx-caption" aria-live="polite">
+        {combat.fx ? <div key={combat.fx.seq} className="fx-lines">{combat.fx.lines.map((l, i) => <p key={i}>{l}</p>)}</div> : <p className="muted">戦いが始まる。</p>}
       </div>
 
       {pick && (
@@ -220,7 +235,7 @@ export function Combat({ play, send, stamp }: { play: PlayView; send: (m: Client
           )}
         </div>
       )}
-      {!mine && (
+      {!mine && !combat.result && (
         <p className="muted small center">
           {myC ? (myC.hpState === 'down' ? '倒れている。仲間の手当てを待つほかない。' : '己の番を待つ。') : 'この戦いには加わっていない。'}
         </p>

@@ -160,7 +160,7 @@ function Emblem({ cls, fg }: { cls: ClassId; fg: string }) {
   }
 }
 
-/** 肖像。クラスごとに 4 人ぶんの絵（public/img/p-<クラス>-<0〜3>.jpg）。おともは専用の絵（c-<クラス>.jpg）と緑の縁。絵が読めなければ紋章を出す */
+/** 肖像。クラスごとに 4 人ぶんの絵（content/img/p-<クラス>-<0〜3>.jpg）。おともは専用の絵（c-<クラス>.jpg）と緑の縁。絵が読めなければ紋章を出す */
 export function Portrait({ cls, portrait, size = 56, dim, companion }: { cls: ClassId; portrait: number; size?: number; dim?: boolean; companion?: boolean }) {
   const [broken, setBroken] = useState(false);
   const n = ((portrait % PORTRAITS_PER_CLASS) + PORTRAITS_PER_CLASS) % PORTRAITS_PER_CLASS;

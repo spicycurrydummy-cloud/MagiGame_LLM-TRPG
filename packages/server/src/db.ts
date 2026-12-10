@@ -52,6 +52,8 @@ export function openDb(file: string) {
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
   db.exec(SCHEMA);
+  // 古い台帳に、入口の文の列を足す
+  if (!(db.prepare('PRAGMA table_info(guests)').all() as { name: string }[]).some((c) => c.name === 'pass')) db.exec('ALTER TABLE guests ADD COLUMN pass TEXT');
 
   const putChar = db.prepare('INSERT INTO characters (id, owner_id, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, owner_id = excluded.owner_id');
   const putSave = db.prepare("INSERT INTO saves (id, status, data, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data, updated_at = datetime('now')");
@@ -123,12 +125,17 @@ export function openDb(file: string) {
       return (db.prepare(`SELECT ${GUEST_COLS} FROM guests WHERE token_hash = ?`).get(tokenHash) as Guest | undefined) ?? null;
     },
     /** 招待を作る・出しなおす（前のブラウザとの結びつきは切れる） */
-    putInvite(id: string, name: string, inviteHash: string): void {
-      db.prepare("INSERT INTO guests (id, name, invite_hash, status) VALUES (?, ?, ?, 'invited') ON CONFLICT(id) DO UPDATE SET invite_hash = excluded.invite_hash, token_hash = NULL, status = 'invited'").run(id, name, inviteHash);
+    putInvite(id: string, name: string, inviteHash: string, pass: string): void {
+      db.prepare("INSERT INTO guests (id, name, invite_hash, pass, status) VALUES (?, ?, ?, ?, 'invited') ON CONFLICT(id) DO UPDATE SET invite_hash = excluded.invite_hash, pass = excluded.pass, token_hash = NULL, status = 'invited'").run(id, name, inviteHash, pass);
     },
-    /** 招待の文を使って、このブラウザを結びつける。使えなければ null */
+    /**
+     * 入口の文で、このブラウザを結びつける。使えなければ null。
+     * 文は何度でも使える（入口の URL が変わっても、ブラウザを替えても、開けば入れる）。前のブラウザとの結びつきは切れる
+     */
     redeemInvite(inviteHash: string, tokenHash: string, name: string): Guest | null {
-      const r = db.prepare("UPDATE guests SET token_hash = ?, invite_hash = NULL, status = 'active', name = CASE WHEN ? = '' THEN name ELSE ? END, last_seen = datetime('now') WHERE invite_hash = ? AND status = 'invited' RETURNING id").get(tokenHash, name, name, inviteHash) as { id: string } | undefined;
+      // このブラウザが別の人として入っていたら、そちらは外す
+      db.prepare('UPDATE guests SET token_hash = NULL WHERE token_hash = ? AND (invite_hash IS NULL OR invite_hash <> ?)').run(tokenHash, inviteHash);
+      const r = db.prepare("UPDATE guests SET token_hash = ?, status = 'active', name = CASE WHEN ? = '' THEN name ELSE ? END, last_seen = datetime('now') WHERE invite_hash = ? AND status <> 'banned' RETURNING id").get(tokenHash, name, name, inviteHash) as { id: string } | undefined;
       return r ? api.guest(r.id) : null;
     },
     setGuestStatus(id: string, status: 'active' | 'banned'): void {
@@ -153,7 +160,7 @@ export function openDb(file: string) {
   return api;
 }
 
-const GUEST_COLS = "id, name, status, token_hash IS NOT NULL AS bound, datetime(created_at, 'localtime') AS createdAt, datetime(last_seen, 'localtime') AS lastSeen";
+const GUEST_COLS = "id, name, status, pass, token_hash IS NOT NULL AS bound, datetime(created_at, 'localtime') AS createdAt, datetime(last_seen, 'localtime') AS lastSeen";
 
 export interface Guest {
   id: string;
@@ -161,6 +168,8 @@ export interface Guest {
   /** invited: 招待の文をまだ使っていない／active: 入れる／banned: 出入り禁止 */
   status: 'invited' | 'active' | 'banned';
   bound: number;
+  /** その人専用の入口の文。何度でも使える。宿主が管理画面でいつでも写せるよう、そのまま持つ */
+  pass: string | null;
   createdAt: string;
   lastSeen: string | null;
 }

@@ -108,6 +108,8 @@ interface Timers {
   turn?: ReturnType<typeof setTimeout>;
   turnAt?: number;
   step?: ReturnType<typeof setTimeout>;
+  /** 直前のひと区切りを、まだ画面に見せきっていない */
+  beat?: boolean;
 }
 
 export class Session {
@@ -119,6 +121,8 @@ export class Session {
   private stopped = false;
   /** GM に頼んでいる仕事の数（止まって困る状態かどうかの判断に使う） */
   private busy = 0;
+  /** 戦闘のひと区切りのあいだに出た記録（演出に使う） */
+  private fxLines: { groupId: string; lines: string[] } | null = null;
 
   constructor(
     readonly save: SaveState,
@@ -127,7 +131,7 @@ export class Session {
   ) {
     this.logs = logs;
     this.rng = deps.rng ?? Math.random;
-    this.delays = deps.delays ?? { declareMs: DECLARE_WAIT_MS, rollMs: ROLL_WAIT_MS, turnMs: COMBAT_TURN_MS, enemyMs: 900 };
+    this.delays = deps.delays ?? { declareMs: DECLARE_WAIT_MS, rollMs: ROLL_WAIT_MS, turnMs: COMBAT_TURN_MS, enemyMs: 1700 };
     this.env = { save, rng: this.rng, log: (groupId, kind, text, extra) => this.log(groupId, kind, text, extra) };
   }
 
@@ -200,6 +204,9 @@ export class Session {
   private log(groupId: string, kind: LogKind, text: string, extra: { name?: string; charId?: string; roll?: RollInfo } = {}): void {
     const entry: LogEntry = { id: (this.logs[this.logs.length - 1]?.id ?? 0) + 1, groupId, kind, text, ...extra };
     this.logs.push(entry);
+    if (this.fxLines && this.fxLines.groupId === groupId && (kind === 'combat' || kind === 'roll')) {
+      this.fxLines.lines.push(kind === 'roll' && extra.roll?.success !== undefined ? `${text} ── ${extra.roll.success ? '成功' : '失敗'}` : text);
+    }
     this.deps.db.addLog(this.save.id, entry);
   }
 
@@ -959,36 +966,80 @@ export class Session {
 
   // ===== 戦闘 =====
 
+  /**
+   * 戦闘のひと区切り（だれかの 1 行動）を実行し、何が起きたかを控える。
+   * 画面はこれを 1 つずつ見せる。次の区切りは、間をおいてから進める。
+   */
+  private beat<T>(g: Group, fn: () => T): T {
+    const c = g.combat;
+    if (!c) return fn();
+    const hpOf = (id: string) => (id.startsWith('pc:') ? this.save.pcs[id.slice(3)]?.hp : c.enemies.find((e) => e.id === id)?.hp) ?? 0;
+    const before = new Map(c.order.map((id) => [id, hpOf(id)]));
+    const actor = currentId(c);
+    const cap = { groupId: g.id, lines: [] as string[] };
+    const outer = this.fxLines;
+    this.fxLines = cap;
+    try {
+      return fn();
+    } finally {
+      this.fxLines = outer;
+      const hits = c.order.map((id) => ({ id, delta: hpOf(id) - (before.get(id) ?? 0) })).filter((h) => h.delta !== 0);
+      if (cap.lines.length || hits.length) {
+        c.fx = { seq: (c.fx?.seq ?? 0) + 1, actor, hits, lines: cap.lines.slice(-4) };
+        this.timer(g).beat = true;
+      }
+    }
+  }
+
+  /** いまの番の PC が、まだ自分で動けるか（動けるなら、間をおかずに入力を待つ） */
+  private awaitsPlayer(g: Group): boolean {
+    const c = g.combat;
+    const id = c && currentId(c);
+    if (!c || !id || !id.startsWith('pc:')) return false;
+    const p = this.save.pcs[id.slice(3)];
+    return !!p && p.hp > 0 && !p.companion && (c.left.main || c.left.freePending);
+  }
+
   private runCombat(g: Group): void {
     const t = this.timer(g);
     clearTimeout(t.turn);
     clearTimeout(t.step);
     t.turnAt = undefined;
+    const later = (fn: () => void, ms: number) => {
+      t.step = setTimeout(() => {
+        if (this.stopped) return;
+        fn();
+        this.changed();
+      }, ms);
+    };
     for (let guard = 0; guard < 200; guard++) {
       if (!g.combat) return;
-      const r = step(this.env, g);
+      // 直前の行動を画面で見せきってから、次へ進む
+      if (t.beat && this.delays.enemyMs > 0 && !g.combat.result && !this.awaitsPlayer(g)) {
+        t.beat = false;
+        return later(() => this.runCombat(g), this.delays.enemyMs);
+      }
+      t.beat = false;
+      const r = this.beat(g, () => step(this.env, g));
       if (r.roundEvents && r.roundEvents.events.length) this.narrateRound(g, r.roundEvents.round, r.roundEvents.events);
-      if (r.kind === 'ended') return this.afterCombat(g, r.outcome ?? 'victory');
+      if (r.kind === 'ended') {
+        const result = r.outcome ?? 'victory';
+        if (this.delays.enemyMs <= 0) return this.afterCombat(g, result);
+        // 決着を画面に見せてから、戦闘を片づける
+        g.combat.result = result;
+        return later(() => g.combat && this.afterCombat(g, result), Math.round(this.delays.enemyMs * 1.6));
+      }
       if (r.kind === 'wait') {
         const id = currentId(g.combat)!;
         if (!g.combat.left.freePending) {
           t.turnAt = Date.now() + this.delays.turnMs;
           t.turn = setTimeout(() => {
             if (this.stopped || !g.combat || currentId(g.combat) !== id) return;
-            timeoutAction(this.env, g, id.slice(3));
+            this.beat(g, () => timeoutAction(this.env, g, id.slice(3)));
             this.runCombat(g);
             this.changed();
           }, this.delays.turnMs);
         }
-        return;
-      }
-      if (this.delays.enemyMs > 0) {
-        // 敵の動きがひとつずつ見えるよう、間をあける
-        t.step = setTimeout(() => {
-          if (this.stopped) return;
-          this.runCombat(g);
-          this.changed();
-        }, this.delays.enemyMs);
         return;
       }
     }
@@ -996,6 +1047,7 @@ export class Session {
 
   private combatAction(pc: PcState, g: Group, action: Extract<ClientMessage, { t: 'combat' }>['action']): string | null {
     if (!g.combat) return '戦闘中ではありません';
+    if (g.combat.result) return '決着がついています';
     if (!action || typeof action !== 'object') return null;
     if (action.a === 'free') {
       const text = clean(action.text);
@@ -1008,7 +1060,7 @@ export class Session {
       const enemies = g.combat.enemies.filter((e) => e.hp > 0 && !e.fled).map((e) => e.name);
       const fallback: FreeRuling = { kind: 'check', key: pc.sheet.abilities.str >= pc.sheet.abilities.dex ? 'str' : 'dex', dc: 12, tierName: '標準', edge: 'none', effect: 'damage_small', cond: null, reason: '' };
       const finish = (ruling: FreeRuling) => {
-        resolveFree(this.env, g, pc.sheet.id, text, ruling, action.target);
+        this.beat(g, () => resolveFree(this.env, g, pc.sheet.id, text, ruling, action.target));
         this.runCombat(g);
       };
       this.askGm(
@@ -1027,7 +1079,7 @@ export class Session {
       );
       return null;
     }
-    const err = pcAction(this.env, g, pc.sheet.id, action);
+    const err = this.beat(g, () => pcAction(this.env, g, pc.sheet.id, action));
     if (err) return err;
     this.runCombat(g);
     return null;
@@ -1304,8 +1356,10 @@ export class Session {
       const turnId = currentId(c);
       combat = {
         round: c.round, order, turnId,
-        mine: turnId === pcId(me.sheet.id) ? { main: c.left.main, move: c.left.move, minor: c.left.minor, freePending: c.left.freePending } : null,
+        mine: turnId === pcId(me.sheet.id) && !c.result ? { main: c.left.main, move: c.left.move, minor: c.left.minor, freePending: c.left.freePending } : null,
         deadlineMs: t.turnAt ? Math.max(0, t.turnAt - Date.now()) : null,
+        fx: c.fx ?? null,
+        result: c.result ?? null,
       };
     }
 

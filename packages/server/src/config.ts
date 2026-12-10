@@ -36,6 +36,14 @@ export const config = {
   get adminKeyFile() {
     return path.join(this.dataDir, 'admin-key');
   },
+  /** 差しかえられる中身（絵とシナリオ）。書きかたは docs/content.md */
+  contentDir: process.env.CONTENT_DIR ?? path.join(root, 'content'),
+  get imgDir() {
+    return path.join(this.contentDir, 'img');
+  },
+  get scenarioDir() {
+    return path.join(this.contentDir, 'scenarios');
+  },
   clientDist: path.join(root, 'packages/client/dist'),
   ollamaUrl: process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434',
   // Ollama をほかの用途と共有しているときは、モデルや num_ctx を変えると読みこみ直しになるので注意

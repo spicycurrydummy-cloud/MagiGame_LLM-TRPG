@@ -449,6 +449,28 @@ input.code { width: 9rem; text-align: center; font-family: var(--serif); font-si
 .lane-label { font-size: 0.72rem; color: var(--parch-3); width: 2.2rem; flex: none; }
 .lane-cards { display: flex; flex-wrap: wrap; gap: 0.35rem; flex: 1; }
 .combatant { display: flex; flex-direction: column; gap: 0.15rem; min-width: 118px; padding: 0.25rem 0.5rem; border: 1px solid rgba(236, 220, 184, 0.3); border-radius: 4px; background: rgba(236, 220, 184, 0.08); font-size: 0.82rem; }
+.combatant { position: relative; }
+.field { position: relative; }
+/* 戦闘の演出: 動いた者は金に、打たれた者は赤に、癒えた者は緑に光り、数字が浮かぶ */
+.fx-flash { position: absolute; inset: -1px; border-radius: 4px; pointer-events: none; opacity: 0; animation: fx-flash 1.1s ease-out; }
+.fx-flash.act { box-shadow: 0 0 0 2px var(--gold-2), 0 0 18px rgba(236, 201, 112, 0.9); }
+.fx-flash.dmg { background: rgba(214, 64, 44, 0.6); animation-name: fx-flash, fx-shake; animation-duration: 1.1s, 0.4s; }
+.fx-flash.heal { background: rgba(110, 190, 96, 0.5); }
+.fx-num { position: absolute; right: 0.3rem; top: -0.4rem; font-weight: 800; font-size: 1.35rem; line-height: 1; pointer-events: none; opacity: 0; text-shadow: 0 1px 0 #000, 0 0 6px #000; animation: fx-rise 1.5s ease-out; z-index: 2; }
+.fx-num.dmg { color: #ff8a70; }
+.fx-num.heal { color: #a8e890; }
+@keyframes fx-flash { 0% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes fx-shake { 0%, 100% { transform: none; } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+@keyframes fx-rise { 0% { opacity: 0; transform: translateY(8px) scale(0.7); } 15% { opacity: 1; transform: translateY(0) scale(1.15); } 70% { opacity: 1; transform: translateY(-14px); } 100% { opacity: 0; transform: translateY(-22px); } }
+.fx-caption { min-height: 3.2rem; margin: 0.35rem 0; padding: 0.4rem 0.7rem; border-left: 3px solid var(--gold-2); background: rgba(14, 8, 4, 0.55); border-radius: 0 4px 4px 0; font-size: 0.92rem; }
+.fx-caption p { margin: 0.1rem 0; }
+.fx-lines { animation: fx-in 0.35s ease-out; }
+@keyframes fx-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.fx-result { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.3rem; background: rgba(10, 6, 3, 0.72); border-radius: 6px; z-index: 3; animation: fx-in 0.4s ease-out; }
+.fx-result b { font-size: 2.2rem; letter-spacing: 0.4em; padding-left: 0.4em; color: var(--gold-2); text-shadow: 0 2px 0 #000; animation: settle 0.5s ease-out; }
+.fx-result.defeat b { color: #d8705c; }
+.fx-result.fled b { color: #d8cfb8; }
+@media (prefers-reduced-motion: reduce) { .fx-flash, .fx-num, .fx-lines, .fx-result, .fx-result b { animation-duration: 0.01s; } .fx-num { opacity: 1; position: static; font-size: 0.9rem; } }
 .combatant.turn { border-color: var(--gold-2); box-shadow: 0 0 8px rgba(236, 201, 112, 0.7); }
 .combatant.me .c-name { color: var(--gold-2); font-weight: 700; }
 .combatant.out { opacity: 0.4; }

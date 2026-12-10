@@ -25,38 +25,53 @@ const TOKEN_A = 'a'.repeat(36);
 const TOKEN_B = 'b'.repeat(36);
 const tok = (token: string) => ({ 'x-kg-token': token, 'x-kg-name': 'x' });
 
-test('招待制: 招待の文がなければ入れず、1 度きりで、出しなおすと前のブラウザは入れない', async () => {
+test('招待制: 入口の文がなければ入れない。文は何度でも使え、作りなおすと前の文もブラウザも入れない', async () => {
   const { app, adm } = start('invite');
+  const join = (token: string, invite: string, name = '') => app.inject({ method: 'POST', url: '/api/join', headers: tok(token), payload: { invite, name } });
+  const me = async (token: string) => (await app.inject({ url: '/api/me', headers: tok(token) })).json() as { id: string | null; name: string };
   // 名前と合い言葉だけでは入れない
   expect((await app.inject({ url: '/api/me', headers: tok(TOKEN_A) })).json()).toMatchObject({ id: null, access: 'invite' });
   expect((await app.inject({ url: '/api/characters', headers: tok(TOKEN_A) })).statusCode).toBe(401);
-  expect((await app.inject({ method: 'POST', url: '/api/join', headers: tok(TOKEN_A), payload: { invite: 'x'.repeat(24), name: '旅人' } })).statusCode).toBe(400);
+  expect((await join(TOKEN_A, 'x'.repeat(24))).statusCode).toBe(400);
 
   const made = (await adm('POST', '/api/guests', { name: '友人' })).json() as { id: string; link: string };
   expect(made.link).toMatch(/^https:\/\/inn\.example\/#invite=/);
   const invite = made.link.split('invite=')[1]!;
-  expect((await app.inject({ method: 'POST', url: '/api/join', headers: tok(TOKEN_A), payload: { invite, name: '旅人' } })).statusCode).toBe(200);
-  const me = (await app.inject({ url: '/api/me', headers: tok(TOKEN_A) })).json() as { id: string; name: string };
-  expect(me).toMatchObject({ id: `m:${made.id}`, name: '旅人' });
-  // 同じ招待は、ほかのブラウザでは使えない
-  expect((await app.inject({ method: 'POST', url: '/api/join', headers: tok(TOKEN_B), payload: { invite, name: '盗人' } })).statusCode).toBe(400);
+  // 名を入れなければ、宿主がつけた名で入る
+  expect((await join(TOKEN_A, invite)).statusCode).toBe(200);
+  expect(await me(TOKEN_A)).toMatchObject({ id: `m:${made.id}`, name: '友人' });
+  // 宿主は、あとからいつでも同じ入口を写せる
+  const state1 = (await adm('GET', '/api/state')).json() as { guests: Array<{ link: string | null }> };
+  expect(state1.guests[0]!.link).toBe(made.link);
+  // 入口の URL が変わった・端末を替えた: 同じ文をもう一度開けば、同じ人として入る。前のブラウザは外れる
+  expect((await join(TOKEN_B, invite)).statusCode).toBe(200);
+  expect(await me(TOKEN_B)).toMatchObject({ id: `m:${made.id}` });
+  expect(await me(TOKEN_A)).toMatchObject({ id: null });
+  expect((await join(TOKEN_A, invite)).statusCode).toBe(200);
 
-  // 出入り禁止にすると入れず、解くと戻る
+  // 別の人の入口を同じブラウザで開くと、その人に切りかわる（2 人に同時にはならない）
+  const other = (await adm('POST', '/api/guests', { name: '別の客' })).json() as { id: string; link: string };
+  expect((await join(TOKEN_A, other.link.split('invite=')[1]!)).statusCode).toBe(200);
+  expect(await me(TOKEN_A)).toMatchObject({ id: `m:${other.id}` });
+  expect((await join(TOKEN_A, invite)).statusCode).toBe(200);
+  expect(await me(TOKEN_A)).toMatchObject({ id: `m:${made.id}` });
+
+  // 出入り禁止にすると入れず、入口の文も使えない。解くと戻る
   expect((await adm('POST', `/api/guests/${made.id}/ban`)).statusCode).toBe(200);
-  expect((await app.inject({ url: '/api/me', headers: tok(TOKEN_A) })).json()).toMatchObject({ id: null });
+  expect(await me(TOKEN_A)).toMatchObject({ id: null });
+  expect((await join(TOKEN_B, invite)).statusCode).toBe(400);
   expect((await adm('POST', `/api/guests/${made.id}/unban`)).statusCode).toBe(200);
-  expect((await app.inject({ url: '/api/me', headers: tok(TOKEN_A) })).json()).toMatchObject({ id: `m:${made.id}` });
+  expect(await me(TOKEN_A)).toMatchObject({ id: `m:${made.id}` });
 
-  // 招待を出しなおすと、前のブラウザは入れず、新しいブラウザが同じ人として入る
+  // 入口を作りなおすと、前の文も前のブラウザも入れず、新しい文で同じ人として入る
   const again = (await adm('POST', `/api/guests/${made.id}/reinvite`)).json() as { link: string };
-  expect((await app.inject({ url: '/api/me', headers: tok(TOKEN_A) })).json()).toMatchObject({ id: null });
-  expect((await app.inject({ method: 'POST', url: '/api/join', headers: tok(TOKEN_B), payload: { invite: again.link.split('invite=')[1], name: '' } })).statusCode).toBe(200);
-  expect((await app.inject({ url: '/api/me', headers: tok(TOKEN_B) })).json()).toMatchObject({ id: `m:${made.id}`, name: '旅人' });
+  expect(await me(TOKEN_A)).toMatchObject({ id: null });
+  expect((await join(TOKEN_A, invite)).statusCode).toBe(400);
+  expect((await join(TOKEN_B, again.link.split('invite=')[1]!)).statusCode).toBe(200);
+  expect(await me(TOKEN_B)).toMatchObject({ id: `m:${made.id}`, name: '友人' });
 
-  const state = (await adm('GET', '/api/state')).json() as { guests: Array<{ name: string; status: string }> };
-  expect(state.guests).toMatchObject([{ name: '旅人', status: 'active' }]);
   expect((await adm('DELETE', `/api/guests/${made.id}`)).statusCode).toBe(200);
-  expect((await app.inject({ url: '/api/me', headers: tok(TOKEN_B) })).json()).toMatchObject({ id: null });
+  expect(await me(TOKEN_B)).toMatchObject({ id: null });
 });
 
 test('管理画面: 鍵がなければ使えず、ほかの名前で指されても通さない', async () => {

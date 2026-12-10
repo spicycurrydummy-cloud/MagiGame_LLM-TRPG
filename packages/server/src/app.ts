@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
-import Fastify, { type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import {
   ITEMS, LOCAL_NAME_HEADER, LOCAL_TOKEN_HEADER, MAX_CHARACTERS, MEALS, PORTRAITS_PER_CLASS, STORY_ITEM, addItem, mealsOfDay, newSheet, validateDraft,
   type CharacterDraft, type ClientMessage, type HelloMessage, type EquipOp, type InnInfo, type LevelUpChoice, type LogEntry, type Me, type SaveSummary, type Sheet, type ShopOp, type StashOp,
@@ -20,6 +21,7 @@ import { noExternal, type ExternalLookup } from './plugin.ts';
 import type { Socket } from './room/room.ts';
 import { createRooms } from './room/rooms.ts';
 import { generateScenario } from './scenario/generate.ts';
+import { library } from './scenario/library.ts';
 
 export interface AppOptions {
   logger?: boolean;
@@ -158,11 +160,10 @@ export function buildApp(opts: AppOptions = {}) {
       badInvites.hit(req.ip);
       throw new HttpError(400, 'その招待は使えません');
     }
-    if (db.guestByToken(sha256(token.trim()))) throw new HttpError(400, 'このブラウザは、もう別の招待で入っています');
     const g = db.redeemInvite(sha256(invite), sha256(token.trim()), cleanName(body.name));
     if (!g) {
       badInvites.hit(req.ip);
-      throw new HttpError(400, 'その招待は使えません（もう使われたか、取り消されています）');
+      throw new HttpError(400, 'その入口は使えません（作りなおされたか、止められています）');
     }
     return { ok: true };
   });
@@ -289,6 +290,8 @@ export function buildApp(opts: AppOptions = {}) {
     if (newRooms.blocked(me.id) || newRooms.blocked(req.ip)) throw new HttpError(429, '卓を立てすぎです。しばらく待ってください');
     if (rooms.size >= MAX_ROOMS) throw new HttpError(429, 'いまは卓がいっぱいです。空くのを待ってください');
     newRooms.hit(me.id);
+    // 棚（content/scenarios）を読み直す。足したシナリオは、次に立てた卓から並ぶ
+    library.reload();
     return { code: rooms.create().code };
   });
   app.get('/api/rooms/:code', async (req) => {
@@ -369,6 +372,24 @@ export function buildApp(opts: AppOptions = {}) {
         onGone?.();
       });
     });
+  });
+
+  // 絵は content/img から配る。ファイルを同じ名前で置きかえれば、ビルドしなおさずに差しかわる
+  const IMG_TYPES: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+  const sendImage = (reply: FastifyReply, file: string, maxAge: number) => {
+    const type = IMG_TYPES[path.extname(file).toLowerCase()];
+    if (!type || !fs.existsSync(file)) return reply.status(404).send({ error: 'not found' });
+    return reply.header('cache-control', `public, max-age=${maxAge}`).type(type).send(fs.createReadStream(file));
+  };
+  app.get('/img/:name', async (req, reply) => {
+    const { name } = req.params as { name: string };
+    if (!/^[a-z0-9][a-z0-9._-]{0,60}$/i.test(name)) return reply.status(404).send({ error: 'not found' });
+    return sendImage(reply, path.join(config.imgDir, name), 300);
+  });
+  app.get('/api/scenarios/:id/cover', async (req, reply) => {
+    const cover = library.cover((req.params as { id: string }).id);
+    if (!cover) return reply.status(404).send({ error: 'not found' });
+    return sendImage(reply, cover, 86_400);
   });
 
   // ビルドずみの画面を配る（開発中は Vite が配るので無くてもよい）

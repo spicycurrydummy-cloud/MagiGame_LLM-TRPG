@@ -11,7 +11,7 @@ function ScenarioCardView({ s, on, onPick }: { s: ScenarioCard; on: boolean; onP
   return (
     <button className={`scenario-card ${on ? 'on' : ''}`} onClick={onPick} disabled={!onPick}>
       {/* 定番の筋書きには表紙がある。書き下ろしは探索の絵を使う */}
-      <img className="cover" src={s.premade ? `/img/cover-${s.id}.jpg` : '/img/bg-explore.jpg'} alt="" loading="lazy" />
+      <img className="cover" src={s.cover ?? '/img/bg-explore.jpg'} alt="" loading="lazy" />
       <div className="sc-head">
         <h3>{s.title}</h3>
         <span className="badge">{s.premade ? '定番' : '書き下ろし'}</span>
@@ -28,7 +28,7 @@ function ScenarioCardView({ s, on, onPick }: { s: ScenarioCard; on: boolean; onP
   );
 }
 
-export function Lobby({ room, send }: { room: RoomView; send: (m: ClientMessage) => void }) {
+export function Lobby({ room, send, invite = false }: { room: RoomView; send: (m: ClientMessage) => void; invite?: boolean }) {
   const lobby = room.lobby!;
   const isHost = room.hostId === room.you.playerId;
   const mine = room.members.find((m) => m.playerId === room.you.playerId);
@@ -66,8 +66,9 @@ export function Lobby({ room, send }: { room: RoomView; send: (m: ClientMessage)
             <h2>卓の合言葉</h2>
             <div className="row">
               <span className="room-code">{room.code}</span>
-              <button className="mini" onClick={copyLink}>{copied ? '写した' : '招きの文を写す'}</button>
+              <button className="mini" onClick={copyLink}>{copied ? '写した' : invite ? '卓の URL を写す' : '招きの文を写す'}</button>
             </div>
+            {invite && <p className="muted small">この URL は、もう宿に入っている人むけ。まだの人には、宿主が帳場（管理画面）から「入口」を送る（卓へまっすぐ着く）。</p>}
           </div>
           {!room.llm && <p className="notice">GM が席を外している。戻るまで冒険は始められない。</p>}
         </div>
