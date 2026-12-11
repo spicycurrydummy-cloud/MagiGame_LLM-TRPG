@@ -11,11 +11,14 @@ const envFile = path.join(root, '.env');
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const port = Number(process.env.PORT ?? 8793);
-const bin = process.env.CLOUDFLARED ?? 'cloudflared';
+// setup.sh が落とした cloudflared（tools/）があれば、それを使う
+const local = path.join(root, 'tools', process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared');
+const bin = process.env.CLOUDFLARED || (fs.existsSync(local) ? local : 'cloudflared');
 const URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 
 const HOW_TO_INSTALL = `
   cloudflared が見つかりません。宿主の PC にだけ入れてください（友人の側には何も要りません）。
+    ./setup.sh を動かすと、調べて入れるところまで案内します。手で入れるなら:
     Windows: winget install --id Cloudflare.cloudflared
     macOS:   brew install cloudflared
     Linux:   https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/

@@ -23,7 +23,7 @@ npm run host                        # 画面をビルドして起動。http://12
 設定は `.env`（見本は [.env.example](.env.example)）。セーブや冒険者は、すべて `data/` フォルダの中に書かれる。フォルダごと写せば引っこしでき、消せばまっさらに戻る。
 
 - **絵を差しかえる・シナリオを足す**: [docs/content.md](docs/content.md)（`content/` フォルダに置くだけ。ビルドしなおさない）
-- **自分の PC で友人と遊ぶ**: [docs/hosting.md](docs/hosting.md)（招待制。宿主の管理画面で、招待・出入り禁止・卓の片づけができる。`npm run share` なら、友人はブラウザだけで入れる）
+- **自分の PC で友人と遊ぶ**: [docs/hosting.md](docs/hosting.md)（招待制。宿主の管理画面で、招待・出入り禁止・卓の片づけができる。`npm run share` なら、友人はブラウザだけで入れる。支度は `./setup.sh` がまとめて案内する）
 - **裏で動かしておく**（Linux・macOS）: `./server.sh start`（ログは `data/server-8793.log`）。`stop`・`restart`・`status`・`log`
 - **開発**: `npm run dev`（画面 :5180、サーバ :8793、保存すると自動で反映）
 

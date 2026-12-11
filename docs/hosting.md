@@ -9,6 +9,23 @@
 
 Windows でもそのまま動く（`server.sh` は使わず、`npm run host` で起動する）。
 
+## 支度をまとめて済ませる（setup.sh）
+
+宿主の PC で、このフォルダの `setup.sh` を動かすと、足りないものを調べて、入れてよいかを 1 つずつ聞きながら支度する。
+
+```bash
+./setup.sh           # 調べて、聞きながら支度する
+./setup.sh --check   # 調べるだけ（何も入れない）
+./setup.sh --start   # 支度が済んでいれば、そのまま立てる（npm run share）
+```
+
+- 調べるもの: Node.js 22 以上、ゲームの部品（`npm install`）、Ollama と GM のモデル、cloudflared、ポートの空き
+- 自分で入れるもの: ゲームの部品、GM のモデル（`ollama pull`）、cloudflared（このフォルダの `tools/` に落とす。PC のほかの場所は触らない）
+- 案内だけ出すもの: Node.js と Ollama の本体（入れかたを表示するので、手で入れてからもう一度動かす）
+- Windows では Git Bash か WSL で動かす。PowerShell だけで進めるなら、下の手順を手で
+
+支度が済めば、あとは `npm run share` だけで立てられる。
+
 ## 立てる
 
 1. `.env.example` を `.env` という名前で写し、`ACCESS_MODE=invite` の行の `#` を外す（下の `npm run share` を使うなら、この手順と次の `npm run host` は要らない）
